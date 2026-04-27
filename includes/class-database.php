@@ -74,7 +74,7 @@ class WTSA_Database {
 		$sql = array();
 
 		// Scans table.
-		$sql[] = "CREATE TABLE {$wpdb->prefix}tsa_scans (
+		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_scans (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			status VARCHAR(20) NOT NULL DEFAULT 'pending',
 			started_at DATETIME NULL,
@@ -91,7 +91,7 @@ class WTSA_Database {
 		) {$charset_collate};";
 
 		// Issues table.
-		$sql[] = "CREATE TABLE {$wpdb->prefix}tsa_issues (
+		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_issues (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			scan_id BIGINT(20) UNSIGNED NOT NULL,
 			url VARCHAR(2048) NOT NULL,
@@ -119,7 +119,7 @@ class WTSA_Database {
 		) {$charset_collate};";
 
 		// Backups table (for auto-fix undo functionality).
-		$sql[] = "CREATE TABLE {$wpdb->prefix}tsa_backups (
+		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_backups (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			fix_type VARCHAR(50) NOT NULL,
 			fix_action VARCHAR(100) NOT NULL,
@@ -141,7 +141,7 @@ class WTSA_Database {
 		) {$charset_collate};";
 
 		// Full backups table (for site/database/theme/plugin backups).
-		$sql[] = "CREATE TABLE {$wpdb->prefix}tsa_full_backups (
+		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_full_backups (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			backup_type VARCHAR(20) NOT NULL,
 			status VARCHAR(20) NOT NULL DEFAULT 'pending',
@@ -162,7 +162,7 @@ class WTSA_Database {
 		) {$charset_collate};";
 
 		// Applied fixes table (tracks state of all applied fixes).
-		$sql[] = "CREATE TABLE {$wpdb->prefix}tsa_applied_fixes (
+		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_applied_fixes (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			fixer_slug VARCHAR(100) NOT NULL,
 			status VARCHAR(20) NOT NULL DEFAULT 'applied',

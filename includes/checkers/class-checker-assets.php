@@ -103,6 +103,22 @@ class WTSA_Checker_Assets extends WTSA_Checker_Base {
 				'fix_type'    => 'auto',
 				'fixer'       => 'add_preconnect_hints',
 			),
+			'page_html_large'      => array(
+				'title'       => __( 'Page HTML is large', 'technical-site-auditor' ),
+				'description' => __( 'The HTML document is larger than recommended (over 500 KB).', 'technical-site-auditor' ),
+				'why_matters' => __( 'Large HTML increases download time and parsing overhead. Page builders often inline excessive CSS. While not critical, this affects mobile users and slower connections. Aim for under 500 KB of HTML.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Check page builder settings for "Generate CSS files" option instead of inline CSS. Remove unused sections and elements. Consider if all that content is necessary on one page.', 'technical-site-auditor' ),
+				'severity'    => 'warning',
+				'fix_type'    => 'guided',
+			),
+			'page_html_too_large'  => array(
+				'title'       => __( 'Page HTML is too large', 'technical-site-auditor' ),
+				'description' => __( 'The HTML document size is excessive (over 1 MB), often due to page builder bloat.', 'technical-site-auditor' ),
+				'why_matters' => __( 'HTML over 1MB severely impacts performance. Page builders like Divi and Elementor can inline megabytes of CSS into HTML. This hurts Time to First Byte (TTFB), wastes bandwidth, and makes pages slow especially on mobile.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'This needs immediate attention: 1) In Divi: Dashboard → Theme Options → Builder → Enable "Static CSS File Generation". 2) In Elementor: Settings → Advanced → CSS Print Method → External File. 3) Remove unused page builder elements. 4) Split very long pages into multiple pages.', 'technical-site-auditor' ),
+				'severity'    => 'critical',
+				'fix_type'    => 'guided',
+			),
 		);
 	}
 
@@ -114,8 +130,46 @@ class WTSA_Checker_Assets extends WTSA_Checker_Base {
 	 */
 	public function check( $context ) {
 		$issues = array();
-		$xpath  = $context['xpath'];
 		$url    = $context['url'];
+
+		// Check for large/oversized HTML (always check this first, even without xpath).
+		$html_size    = isset( $context['html_size'] ) ? $context['html_size'] : 0;
+		$is_large     = isset( $context['is_large'] ) ? $context['is_large'] : ( $html_size > 500 * 1024 );
+		$is_too_large = isset( $context['is_too_large'] ) ? $context['is_too_large'] : ( $html_size > 1024 * 1024 );
+
+		if ( $is_too_large ) {
+			// Critical: > 1 MB HTML.
+			$size_kb = round( $html_size / 1024 );
+			$size_mb = round( $html_size / ( 1024 * 1024 ), 1 );
+			$issues[] = $this->create_issue(
+				'page_html_too_large',
+				$url,
+				array(
+					'size_bytes' => $html_size,
+					'size_kb'    => $size_kb,
+					'size_mb'    => $size_mb,
+					'message'    => sprintf( 'HTML size: %s MB (%s KB)', $size_mb, number_format( $size_kb ) ),
+				)
+			);
+		} elseif ( $is_large ) {
+			// Warning: 500 KB - 1 MB HTML.
+			$size_kb = round( $html_size / 1024 );
+			$issues[] = $this->create_issue(
+				'page_html_large',
+				$url,
+				array(
+					'size_bytes' => $html_size,
+					'size_kb'    => $size_kb,
+					'message'    => sprintf( 'HTML size: %s KB', number_format( $size_kb ) ),
+				)
+			);
+		}
+
+		// Skip DOM-based checks if xpath is not available (page too large).
+		$xpath = isset( $context['xpath'] ) ? $context['xpath'] : null;
+		if ( ! $xpath ) {
+			return $issues;
+		}
 
 		// Check 1: Count CSS files.
 		$css_files = $xpath->query( '//link[@rel="stylesheet"]' );

@@ -3,7 +3,7 @@ Contributors: pihlfelt
 Tags: seo, audit, performance, security, optimization
 Requires at least: 5.8
 Tested up to: 6.9
-Stable tag: 3.0.0
+Stable tag: 3.0.2
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -155,6 +155,34 @@ This plugin uses the official WordPress.org API to check for WordPress core upda
 No personal user data is ever transmitted. The plugin only sends technical information about your WordPress installation to verify its status.
 
 == Changelog ==
+
+= 3.0.2 =
+* Added: Server Environment section in Settings showing PHP max_execution_time, memory_limit, and PHP version
+* Added: Recommended batch_size and request_timeout based on server configuration
+* Added: One-click "Apply" buttons for recommended scanner settings
+* Added: New issue "Page HTML is large/too large" for bloated pages (Divi/Elementor detection)
+* Added: New issue "Email link missing mailto:" for malformed email links
+* Fixed: Undefined variable $failed_count PHP warning in scan view
+* Fixed: rtrim() null parameter deprecation warning (PHP 8.1+ compatibility)
+* Fixed: Email addresses without mailto: incorrectly reported as broken internal links
+* Fixed: Scanner hanging on problematic pages (now auto-skips after 2 failed attempts)
+* Improved: Reduced external link checks from 25 to 10 per page for faster scanning
+* Improved: Reduced HTTP timeouts from 5s to 2s for faster scanning
+* Improved: Batched database operations for better performance
+* Improved: Faster retry delays when processing slow pages
+* Improved: Large pages (>3MB) skip DOM parsing but still report size issues
+* Improved: Clearer progress messages during scan
+
+= 3.0.1 =
+* Fixed: Database tables created with incorrect prefix preventing scans from working
+* Fixed: Duplicate issues appearing multiple times for the same URL
+* Fixed: Scanner analyzing error pages (429/5xx) instead of actual content
+* Fixed: Progress bar not updating during scan (polling improvements)
+* Fixed: Polling continuing after server errors, causing rate limiting
+* Improved: Sequential polling to prevent overwhelming the server
+* Improved: Added delay between URL requests to avoid rate limiting
+* Improved: Reduced default batch size from 50 to 10 for better compatibility
+* Improved: Immediate stop on 429/500 errors with user-friendly message
 
 = 3.0.0 =
 * Major: Unified Optimizer system - single source of truth for all optimizations

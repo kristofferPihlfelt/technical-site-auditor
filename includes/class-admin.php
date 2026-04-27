@@ -51,6 +51,10 @@ class WTSA_Admin {
 		add_action( 'wp_ajax_wtsa_export_issues', array( $this, 'ajax_export_issues' ) );
 		add_action( 'wp_ajax_wtsa_cleanup_optimizations', array( $this, 'ajax_cleanup_optimizations' ) );
 
+		// Debug log handlers (free version).
+		add_action( 'wp_ajax_wtsa_clear_log', array( $this, 'ajax_clear_log' ) );
+		add_action( 'wp_ajax_wtsa_download_log', array( $this, 'ajax_download_log' ) );
+
 		
 	}
 
@@ -510,10 +514,34 @@ class WTSA_Admin {
 			wp_send_json_error( array( 'message' => __( 'Invalid scan ID.', 'technical-site-auditor' ) ) );
 		}
 
-		$scanner  = WTSA_Core::instance()->get_scanner();
-		$progress = $scanner->process_batch( $scan_id );
+		try {
+			$scanner  = WTSA_Core::instance()->get_scanner();
+			$progress = $scanner->process_batch( $scan_id );
 
-		wp_send_json_success( $progress );
+			wp_send_json_success( $progress );
+		} catch ( Exception $e ) {
+			// Return current progress on error so scan can continue.
+			$database = WTSA_Core::instance()->get_database();
+			$scan     = $database->get_scan( $scan_id );
+
+			if ( $scan ) {
+				$scanned = (int) $scan['scanned_urls'];
+				$total   = (int) $scan['total_urls'];
+
+				wp_send_json_success(
+					array(
+						'status'       => 'running',
+						'scanned_urls' => $scanned,
+						'total_urls'   => $total,
+						'issues_found' => (int) $scan['issues_found'],
+						'progress'     => $total > 0 ? round( ( $scanned / $total ) * 100 ) : 0,
+						'error'        => $e->getMessage(),
+					)
+				);
+			}
+
+			wp_send_json_error( array( 'message' => $e->getMessage() ) );
+		}
 	}
 
 	/**
@@ -575,7 +603,7 @@ class WTSA_Admin {
 		// Batch size.
 		if ( isset( $settings['batch_size'] ) ) {
 			$sanitized['batch_size'] = absint( $settings['batch_size'] );
-			$sanitized['batch_size'] = max( 10, min( 100, $sanitized['batch_size'] ) );
+			$sanitized['batch_size'] = max( 5, min( 50, $sanitized['batch_size'] ) );
 		}
 
 		// Request timeout.
@@ -1239,21 +1267,32 @@ class WTSA_Admin {
 	 * @return void
 	 */
 	public function ajax_clear_log() {
-		$this->verify_ajax();
+		// Verify nonce manually with better error message.
+		if ( ! check_ajax_referer( 'wtsa_admin_nonce', 'nonce', false ) ) {
+			wp_send_json_error( array( 'message' => __( 'Session expired. Please refresh the page and try again.', 'technical-site-auditor' ) ) );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Permission denied.', 'technical-site-auditor' ) ) );
+		}
 
 		$logger = WTSA_Core::instance()->get_logger();
 
 		if ( ! $logger ) {
-			wp_send_json_error( __( 'Logger not available.', 'technical-site-auditor' ) );
+			wp_send_json_error( array( 'message' => __( 'Logger not available.', 'technical-site-auditor' ) ) );
 		}
 
-		$logger->clear();
+		$cleared = $logger->clear();
 
-		wp_send_json_success(
-			array(
-				'message' => __( 'Log cleared.', 'technical-site-auditor' ),
-			)
-		);
+		if ( $cleared ) {
+			wp_send_json_success(
+				array(
+					'message' => __( 'Log cleared.', 'technical-site-auditor' ),
+				)
+			);
+		} else {
+			wp_send_json_error( array( 'message' => __( 'Could not clear log file.', 'technical-site-auditor' ) ) );
+		}
 	}
 
 	/**

@@ -184,6 +184,15 @@ class WTSA_Issue_Classifier {
 		'cron_overdue',
 		'auto_updates_disabled',
 
+		// Theme-level meta issues (site-wide).
+		// These are set by the theme and affect all pages equally.
+		'missing_viewport',
+		'missing_favicon',
+		'missing_og_tags',
+		'missing_twitter_card',
+		'missing_language',
+		'missing_canonical',
+
 		// Asset/render-blocking issues (site-wide).
 		// These are typically caused by global theme/plugin scripts.
 		'render_blocking_js',

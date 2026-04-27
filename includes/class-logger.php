@@ -316,8 +316,17 @@ class WTSA_Logger {
 	 */
 	public function clear() {
 		if ( file_exists( $this->log_file ) ) {
+			// Try wp_delete_file first.
 			wp_delete_file( $this->log_file );
+
+			// If that didn't work, try unlink directly.
+			if ( file_exists( $this->log_file ) ) {
+				@unlink( $this->log_file ); // phpcs:ignore
+			}
 		}
+
+		// Return true if file is gone or never existed.
+		return ! file_exists( $this->log_file );
 	}
 
 	/**

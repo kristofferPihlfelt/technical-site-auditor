@@ -313,6 +313,10 @@ class WTSA_Checker_Robots extends WTSA_Checker_Base {
 				$canonical_path = wp_parse_url( $normalized_canonical, PHP_URL_PATH );
 
 				// If paths are different (not just trailing slash), report.
+				// Ensure paths are strings (wp_parse_url can return null).
+				$url_path       = is_string( $url_path ) ? $url_path : '/';
+				$canonical_path = is_string( $canonical_path ) ? $canonical_path : '/';
+
 				if ( $url_path !== $canonical_path ) {
 					// Check if it's pagination pointing to page 1.
 					$is_pagination = preg_match( '/\/page\/\d+\/?$/', $url_path );

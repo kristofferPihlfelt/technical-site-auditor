@@ -520,6 +520,86 @@
 	color: #46b450;
 }
 
+/* Server Environment Card */
+.tsa-card-server-info {
+	background: linear-gradient(135deg, #f8f9fa 0%, #fff 100%);
+	border-color: #c3c4c7;
+}
+
+.tsa-card-server-info h2 {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.tsa-server-info-table th {
+	width: 200px;
+}
+
+.tsa-status-good {
+	color: #00a32a;
+	font-weight: 600;
+}
+
+.tsa-status-ok {
+	color: #dba617;
+	font-weight: 600;
+}
+
+.tsa-status-warning {
+	color: #d63638;
+	font-weight: 600;
+}
+
+.tsa-warning-text {
+	color: #9a6700 !important;
+	font-size: 12px;
+	margin-top: 5px !important;
+}
+
+.tsa-recommendations {
+	margin-top: 15px;
+	padding: 15px;
+	background: #f0f6fc;
+	border-radius: 4px;
+	border-left: 4px solid #2271b1;
+}
+
+.tsa-recommendations h3 {
+	margin: 0 0 10px 0;
+	font-size: 14px;
+	color: #1d2327;
+}
+
+.tsa-recommendations ul {
+	margin: 10px 0;
+	padding: 0;
+	list-style: none;
+}
+
+.tsa-recommendations li {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 0;
+	border-bottom: 1px solid rgba(0,0,0,0.05);
+}
+
+.tsa-recommendations li:last-child {
+	border-bottom: none;
+}
+
+.tsa-apply-recommendation {
+	font-size: 11px !important;
+	padding: 2px 8px !important;
+	min-height: auto !important;
+	line-height: 1.4 !important;
+}
+
+.tsa-apply-all-recommendations {
+	margin-top: 10px;
+}
+
 /* ==========================================================================
    License
    ========================================================================== */

@@ -10,6 +10,10 @@
 	var TSA = {
 		scanId: null,
 		pollInterval: null,
+		pollTimeout: null,
+		isPolling: false,
+		errorCount: 0,
+		lastProgress: 0, // Track progress to detect if we're stuck
 		backupId: null,
 		backupPollInterval: null,
 		restoreId: null,
@@ -144,6 +148,14 @@
 			// Debug logging
 			$('#wtsa-clear-log').on('click', this.clearLog.bind(this));
 
+			// Server recommendations
+			$(document).on('click', '.tsa-apply-recommendation', function(e) {
+				self.applyRecommendation(e);
+			});
+			$(document).on('click', '.tsa-apply-all-recommendations', function(e) {
+				self.applyAllRecommendations(e);
+			});
+
 			// Full backup system
 			$('#wtsa-create-backup-form').on('submit', this.createBackup.bind(this));
 			$(document).on('click', '.tsa-restore-backup', function(e) {
@@ -204,42 +216,116 @@
 
 		/**
 		 * Poll for scan progress.
+		 * Uses sequential polling (waits for response before next request)
+		 * to prevent overwhelming the server.
 		 */
 		pollProgress: function() {
 			var self = this;
+			this.errorCount = 0;
+			this.lastProgress = 0;
+			this.isPolling = true;
+			this.pollNext();
+		},
 
-			this.pollInterval = setInterval(function() {
-				$.ajax({
-					url: wtsaAdmin.ajaxUrl,
-					type: 'POST',
-					data: {
-						action: 'wtsa_get_progress',
-						nonce: wtsaAdmin.nonce,
-						scan_id: self.scanId
-					},
-					success: function(response) {
-						if (response.success) {
-							self.updateProgress(response.data);
+		/**
+		 * Execute next poll request.
+		 * Only sends a new request after the previous one completes.
+		 */
+		pollNext: function() {
+			var self = this;
 
-							if (response.data.status === 'completed' || response.data.status === 'failed' || response.data.status === 'cancelled') {
-								self.stopPolling();
-								if (response.data.status === 'completed') {
-									self.showComplete(response.data);
-								}
+			// Don't poll if stopped
+			if (!this.isPolling || !this.scanId) {
+				return;
+			}
+
+			$.ajax({
+				url: wtsaAdmin.ajaxUrl,
+				type: 'POST',
+				timeout: 60000, // 60 second timeout
+				data: {
+					action: 'wtsa_get_progress',
+					nonce: wtsaAdmin.nonce,
+					scan_id: self.scanId
+				},
+				success: function(response) {
+					if (response.success) {
+						var currentProgress = response.data.scanned_urls || 0;
+
+						// Check if progress was made
+						if (currentProgress > self.lastProgress) {
+							// Progress! Reset error count
+							if (self.errorCount > 0) {
+								$('#wtsa-progress-detail').text('Recovered - continuing scan...');
 							}
+							self.errorCount = 0;
+							self.lastProgress = currentProgress;
+						}
+
+						self.updateProgress(response.data);
+
+						if (response.data.status === 'completed' || response.data.status === 'failed' || response.data.status === 'cancelled') {
+							self.stopPolling();
+							if (response.data.status === 'completed') {
+								self.showComplete(response.data);
+							}
+							return;
+						}
+
+						// If rate limited, wait longer before next poll
+						if (response.data.rate_limited) {
+							$('#wtsa-progress-detail').text('Server busy, waiting 10 seconds...');
+							if (self.isPolling) {
+								self.pollTimeout = setTimeout(function() {
+									self.pollNext();
+								}, 10000);
+							}
+							return;
 						}
 					}
-				});
-			}, 2000);
+
+					// Wait before next poll (only if still polling)
+					if (self.isPolling) {
+						self.pollTimeout = setTimeout(function() {
+							self.pollNext();
+						}, 2000);
+					}
+				},
+				error: function(xhr) {
+					self.errorCount++;
+
+					// Short delay - server will skip failed URLs automatically after 1 failure
+					var retryDelay = Math.min(2000 + (self.errorCount * 500), 5000);
+
+					// Simple message
+					var message = 'Waiting for server...';
+					if (self.errorCount >= 2) {
+						message = 'Processing slow page, will skip if needed...';
+					}
+					$('#wtsa-progress-detail').text(message);
+
+					// Always continue - scan will complete automatically
+					if (self.isPolling) {
+						self.pollTimeout = setTimeout(function() {
+							self.pollNext();
+						}, retryDelay);
+					}
+				}
+			});
 		},
 
 		/**
 		 * Stop polling.
 		 */
 		stopPolling: function() {
+			this.isPolling = false;
 			if (this.pollInterval) {
 				clearInterval(this.pollInterval);
 				this.pollInterval = null;
+			}
+			if (this.pollTimeout) {
+				clearTimeout(this.pollTimeout);
+				this.pollTimeout = null;
 			}
 		},
 
@@ -250,7 +336,28 @@
 			var percent = data.progress || 0;
 			$('.tsa-progress-fill').css('width', percent + '%');
 			$('#wtsa-progress-percent').text(percent + '%');
-			$('#wtsa-progress-detail').text(data.scanned_urls + ' / ' + data.total_urls + ' URLs');
+
+			var detail = data.scanned_urls + ' / ' + data.total_urls + ' URLs';
+			if (data.failed_count && data.failed_count > 0) {
+				detail += ' (' + data.failed_count + ' skipped)';
+			}
+			$('#wtsa-progress-detail').text(detail);
+
+			// Show current URL being processed (helps identify problem URLs)
+			if (data.problem_url && data.status === 'running') {
+				var $currentUrl = $('#wtsa-current-url');
+				if ($currentUrl.length === 0) {
+					$('#wtsa-progress-detail').after(
+						'<div id="wtsa-current-url" class="description" style="margin-top: 5px; font-size: 11px; color: #666;">' +
+						'<span class="dashicons dashicons-admin-links" style="font-size: 14px; vertical-align: middle;"></span> ' +
+						'<span class="url-text"></span></div>'
+					);
+					$currentUrl = $('#wtsa-current-url');
+				}
+				// Truncate long URLs for display
+				var displayUrl = data.problem_url.length > 60 ? data.problem_url.substring(0, 57) + '...' : data.problem_url;
+				$currentUrl.find('.url-text').text(displayUrl);
+			}
 		},
 
 		/**
@@ -268,9 +375,26 @@
 		showComplete: function(data) {
 			$('#wtsa-scan-running').hide();
 
-			$('#wtsa-results-summary').text(
-				data.scanned_urls + ' URLs scanned, ' + data.issues_found + ' issues found'
-			);
+			var summary = data.scanned_urls + ' URLs scanned, ' + data.issues_found + ' issues found';
+			if (data.failed_count && data.failed_count > 0) {
+				summary += ', ' + data.failed_count + ' URL(s) could not be scanned';
+			}
+			$('#wtsa-results-summary').text(summary);
+
+			// Show failed URLs if any
+			if (data.failed_urls && data.failed_urls.length > 0) {
+				var $list = $('#wtsa-failed-urls-list');
+				$list.empty();
+
+				data.failed_urls.forEach(function(item) {
+					var url = typeof item === 'string' ? item : item.url;
+					$list.append('<li><code style="word-break: break-all;">' + $('<div>').text(url).html() + '</code></li>');
+				});
+
+				$('#wtsa-failed-urls-section').show();
+			} else {
+				$('#wtsa-failed-urls-section').hide();
+			}
 
 			$('#wtsa-scan-complete').show();
 		},
@@ -280,9 +404,14 @@
 		 */
 		resetScan: function() {
 			this.scanId = null;
+			this.errorCount = 0;
+			this.lastProgress = 0;
 			$('.tsa-progress-fill').css('width', '0%');
 			$('#wtsa-progress-percent').text('0%');
 			$('#wtsa-progress-detail').text('Initializing...');
+			$('#wtsa-current-url').remove();
+			$('#wtsa-failed-urls-section').hide();
+			$('#wtsa-failed-urls-list').empty();
 			$('#wtsa-scan-complete').hide();
 			$('#wtsa-scan-running').hide();
 			$('#wtsa-scan-idle').show();
@@ -1303,6 +1432,57 @@
 					alert(wtsaAdmin.strings.error);
 				}
 			});
+		},
+
+		/**
+		 * Apply a single recommendation to a settings field.
+		 */
+		applyRecommendation: function(e) {
+			e.preventDefault();
+
+			var $btn = $(e.currentTarget);
+			var fieldName = $btn.data('field');
+			var value = $btn.data('value');
+
+			// Find the input field using filter to avoid selector escaping issues
+			var $input = $('input').filter(function() {
+				return $(this).attr('name') === fieldName;
+			});
+
+			if ($input.length) {
+				$input.val(value);
+				// Visual feedback
+				$btn.replaceWith('<span class="tsa-status-good">✓</span>');
+			}
+		},
+
+		/**
+		 * Apply all recommendations at once.
+		 */
+		applyAllRecommendations: function(e) {
+			e.preventDefault();
+
+			var $btn = $(e.currentTarget);
+			var batchSize = $btn.data('batch');
+			var timeout = $btn.data('timeout');
+
+			// Apply batch size using filter
+			$('input').filter(function() {
+				return $(this).attr('name') === 'settings[batch_size]';
+			}).val(batchSize);
+
+			// Apply timeout
+			$('input').filter(function() {
+				return $(this).attr('name') === 'settings[request_timeout]';
+			}).val(timeout);
+
+			// Update all individual Apply buttons
+			$('.tsa-apply-recommendation').each(function() {
+				$(this).replaceWith('<span class="tsa-status-good">✓</span>');
+			});
+
+			// Update the "Apply All" button
+			$btn.replaceWith('<span class="tsa-status-good">✓ Applied</span>');
 		},
 
 		// =========================================================================

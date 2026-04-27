@@ -28,10 +28,11 @@ class WTSA_Checker_External_Links extends WTSA_Checker_Base {
 
 	/**
 	 * Max number of external links to check per page.
+	 * Reduced from 25 to 10 for performance (each link = HTTP request).
 	 *
 	 * @var int
 	 */
-	const MAX_LINKS_PER_PAGE = 25;
+	const MAX_LINKS_PER_PAGE = 10;
 
 	/**
 	 * Cache duration in seconds (24 hours).
@@ -119,7 +120,7 @@ class WTSA_Checker_External_Links extends WTSA_Checker_Base {
 		$external_links      = array();
 		$noopener_issues     = array();
 		$nofollow_issues     = array();
-		$timeout             = $this->threshold( 'external_link_timeout', 5 );
+		$timeout             = $this->threshold( 'external_link_timeout', 2 );
 
 		foreach ( $links as $link ) {
 			$href   = $link->getAttribute( 'href' );
@@ -132,6 +133,11 @@ class WTSA_Checker_External_Links extends WTSA_Checker_Base {
 				strpos( $href, 'javascript:' ) === 0 ||
 				strpos( $href, 'mailto:' ) === 0 ||
 				strpos( $href, 'tel:' ) === 0 ) {
+				continue;
+			}
+
+			// Skip naked email addresses (handled by links checker).
+			if ( preg_match( '/^[^@\s\/]+@[^@\s\/]+\.[^@\s\/]+$/', $href ) ) {
 				continue;
 			}
 

@@ -27,6 +27,61 @@ $checkers = WTSA_Core::instance()->get_checkers();
 
 // Check if being used as a partial (in combined view).
 $is_partial = isset( $is_partial ) ? $is_partial : false;
+
+// Get server environment info for recommendations.
+$server_max_execution_time = (int) ini_get( 'max_execution_time' );
+$server_memory_limit       = ini_get( 'memory_limit' );
+$server_memory_bytes       = wp_convert_hr_to_bytes( $server_memory_limit );
+
+// Calculate recommended settings based on server capacity.
+// Logic: More execution time = can handle larger batches
+// Memory: More memory = can handle more concurrent processing
+$recommended_batch_size = 5; // Default.
+$recommended_timeout    = 10; // Default.
+
+if ( 0 === $server_max_execution_time || $server_max_execution_time >= 120 ) {
+	// Unlimited (0) or 120+ seconds - generous settings.
+	$recommended_batch_size = 10;
+	$recommended_timeout    = 15;
+} elseif ( $server_max_execution_time >= 60 ) {
+	$recommended_batch_size = 8;
+	$recommended_timeout    = 12;
+} elseif ( $server_max_execution_time >= 30 ) {
+	$recommended_batch_size = 5;
+	$recommended_timeout    = 10;
+} else {
+	// Very short execution time (shared hosting).
+	$recommended_batch_size = 3;
+	$recommended_timeout    = 8;
+}
+
+// Adjust for memory - if low memory, reduce batch size.
+if ( $server_memory_bytes < 128 * 1024 * 1024 ) { // < 128 MB
+	$recommended_batch_size = min( $recommended_batch_size, 3 );
+} elseif ( $server_memory_bytes < 256 * 1024 * 1024 ) { // < 256 MB
+	$recommended_batch_size = min( $recommended_batch_size, 5 );
+}
+
+// Server environment status.
+$exec_time_status = 'good';
+$exec_time_class  = 'tsa-status-good';
+if ( 0 !== $server_max_execution_time && $server_max_execution_time < 30 ) {
+	$exec_time_status = 'low';
+	$exec_time_class  = 'tsa-status-warning';
+} elseif ( 0 !== $server_max_execution_time && $server_max_execution_time < 60 ) {
+	$exec_time_status = 'ok';
+	$exec_time_class  = 'tsa-status-ok';
+}
+
+$memory_status = 'good';
+$memory_class  = 'tsa-status-good';
+if ( $server_memory_bytes < 128 * 1024 * 1024 ) {
+	$memory_status = 'low';
+	$memory_class  = 'tsa-status-warning';
+} elseif ( $server_memory_bytes < 256 * 1024 * 1024 ) {
+	$memory_status = 'ok';
+	$memory_class  = 'tsa-status-ok';
+}
 ?>
 
 <?php if ( ! $is_partial ) : ?>
@@ -36,6 +91,113 @@ $is_partial = isset( $is_partial ) ? $is_partial : false;
 
 	<form id="wtsa-settings-form" class="tsa-settings-form">
 		<div class="tsa-settings-grid">
+			<!-- Server Environment -->
+			<div class="tsa-card tsa-card-server-info">
+				<h2><?php esc_html_e( 'Server Environment', 'technical-site-auditor' ); ?></h2>
+				<p class="description">
+					<?php esc_html_e( 'Your server settings affect how fast the scanner can run. Adjust batch size and timeout based on these values.', 'technical-site-auditor' ); ?>
+				</p>
+
+				<table class="form-table tsa-server-info-table">
+					<tr>
+						<th scope="row"><?php esc_html_e( 'PHP max_execution_time', 'technical-site-auditor' ); ?></th>
+						<td>
+							<span class="<?php echo esc_attr( $exec_time_class ); ?>">
+								<?php
+								if ( 0 === $server_max_execution_time ) {
+									esc_html_e( 'Unlimited', 'technical-site-auditor' );
+								} else {
+									printf(
+										/* translators: %d: number of seconds */
+										esc_html__( '%d seconds', 'technical-site-auditor' ),
+										$server_max_execution_time
+									);
+								}
+								?>
+							</span>
+							<?php if ( 'low' === $exec_time_status ) : ?>
+								<p class="description tsa-warning-text">
+									<?php esc_html_e( 'Low execution time may cause timeouts. Consider increasing to 60+ seconds in php.ini or contact your host.', 'technical-site-auditor' ); ?>
+								</p>
+							<?php endif; ?>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'PHP memory_limit', 'technical-site-auditor' ); ?></th>
+						<td>
+							<span class="<?php echo esc_attr( $memory_class ); ?>">
+								<?php echo esc_html( $server_memory_limit ); ?>
+							</span>
+							<?php if ( 'low' === $memory_status ) : ?>
+								<p class="description tsa-warning-text">
+									<?php esc_html_e( 'Low memory may cause issues with large pages. Consider increasing to 256M+ in php.ini or contact your host.', 'technical-site-auditor' ); ?>
+								</p>
+							<?php endif; ?>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'PHP Version', 'technical-site-auditor' ); ?></th>
+						<td>
+							<?php echo esc_html( phpversion() ); ?>
+						</td>
+					</tr>
+				</table>
+
+				<div class="tsa-recommendations">
+					<h3><?php esc_html_e( 'Recommended Settings', 'technical-site-auditor' ); ?></h3>
+					<p class="description">
+						<?php esc_html_e( 'Based on your server configuration:', 'technical-site-auditor' ); ?>
+					</p>
+					<ul>
+						<li>
+							<strong><?php esc_html_e( 'Batch Size:', 'technical-site-auditor' ); ?></strong>
+							<?php
+							printf(
+								/* translators: %d: recommended batch size */
+								esc_html__( '%d URLs per request', 'technical-site-auditor' ),
+								$recommended_batch_size
+							);
+
+							$current_batch = isset( $settings['batch_size'] ) ? (int) $settings['batch_size'] : 5;
+							if ( $current_batch !== $recommended_batch_size ) :
+								?>
+								<button type="button" class="button button-small tsa-apply-recommendation" data-field="settings[batch_size]" data-value="<?php echo esc_attr( $recommended_batch_size ); ?>">
+									<?php esc_html_e( 'Apply', 'technical-site-auditor' ); ?>
+								</button>
+							<?php else : ?>
+								<span class="tsa-status-good">✓</span>
+							<?php endif; ?>
+						</li>
+						<li>
+							<strong><?php esc_html_e( 'Request Timeout:', 'technical-site-auditor' ); ?></strong>
+							<?php
+							printf(
+								/* translators: %d: recommended timeout in seconds */
+								esc_html__( '%d seconds', 'technical-site-auditor' ),
+								$recommended_timeout
+							);
+
+							$current_timeout = isset( $settings['request_timeout'] ) ? (int) $settings['request_timeout'] : 10;
+							if ( $current_timeout !== $recommended_timeout ) :
+								?>
+								<button type="button" class="button button-small tsa-apply-recommendation" data-field="settings[request_timeout]" data-value="<?php echo esc_attr( $recommended_timeout ); ?>">
+									<?php esc_html_e( 'Apply', 'technical-site-auditor' ); ?>
+								</button>
+							<?php else : ?>
+								<span class="tsa-status-good">✓</span>
+							<?php endif; ?>
+						</li>
+					</ul>
+					<?php if ( $current_batch !== $recommended_batch_size || $current_timeout !== $recommended_timeout ) : ?>
+						<p>
+							<button type="button" class="button tsa-apply-all-recommendations" data-batch="<?php echo esc_attr( $recommended_batch_size ); ?>" data-timeout="<?php echo esc_attr( $recommended_timeout ); ?>">
+								<?php esc_html_e( 'Apply All Recommendations', 'technical-site-auditor' ); ?>
+							</button>
+						</p>
+					<?php endif; ?>
+				</div>
+			</div>
+
 			<!-- Scan Settings -->
 			<div class="tsa-card">
 				<h2><?php esc_html_e( 'Scan Settings', 'technical-site-auditor' ); ?></h2>
@@ -72,15 +234,15 @@ $is_partial = isset( $is_partial ) ? $is_partial : false;
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Batch Size', 'technical-site-auditor' ); ?></th>
 						<td>
-							<input type="number" name="settings[batch_size]" value="<?php echo esc_attr( $settings['batch_size'] ?? 50 ); ?>" min="10" max="100" class="small-text">
-							<p class="description"><?php esc_html_e( 'URLs to process per batch (10-100).', 'technical-site-auditor' ); ?></p>
+							<input type="number" name="settings[batch_size]" value="<?php echo esc_attr( $settings['batch_size'] ?? 5 ); ?>" min="1" max="20" class="small-text">
+							<p class="description"><?php esc_html_e( 'URLs to process per request (1-20). Start with 5, increase if no timeouts.', 'technical-site-auditor' ); ?></p>
 						</td>
 					</tr>
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Request Timeout', 'technical-site-auditor' ); ?></th>
 						<td>
-							<input type="number" name="settings[request_timeout]" value="<?php echo esc_attr( $settings['request_timeout'] ?? 30 ); ?>" min="5" max="60" class="small-text">
-							<p class="description"><?php esc_html_e( 'Seconds to wait for each URL (5-60).', 'technical-site-auditor' ); ?></p>
+							<input type="number" name="settings[request_timeout]" value="<?php echo esc_attr( $settings['request_timeout'] ?? 10 ); ?>" min="5" max="30" class="small-text">
+							<p class="description"><?php esc_html_e( 'Seconds to wait for each URL (5-30). Lower is faster but may skip slow pages.', 'technical-site-auditor' ); ?></p>
 						</td>
 					</tr>
 					<tr>

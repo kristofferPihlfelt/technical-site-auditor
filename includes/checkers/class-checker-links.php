@@ -92,6 +92,14 @@ class WTSA_Checker_Links extends WTSA_Checker_Base {
 				'severity'    => 'warning',
 				'fix_type'    => 'guided',
 			),
+			'email_missing_mailto' => array(
+				'title'       => __( 'Email link missing mailto:', 'technical-site-auditor' ),
+				'description' => __( 'Email address is linked without the mailto: protocol.', 'technical-site-auditor' ),
+				'why_matters' => __( 'Without mailto:, clicking the link navigates to a non-existent page instead of opening the email client. Users cannot easily contact you, and search engines see it as a broken link.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Edit the link and change the href from "email@example.com" to "mailto:email@example.com". In most editors, select the link and update the URL field.', 'technical-site-auditor' ),
+				'severity'    => 'warning',
+				'fix_type'    => 'guided',
+			),
 		);
 	}
 
@@ -132,10 +140,11 @@ class WTSA_Checker_Links extends WTSA_Checker_Base {
 			'här',
 		);
 
-		$broken_links     = array();
-		$redirect_links   = array();
-		$generic_anchors  = array();
-		$empty_anchors    = 0;
+		$broken_links       = array();
+		$redirect_links     = array();
+		$generic_anchors    = array();
+		$empty_anchors      = 0;
+		$naked_email_links  = array();
 
 		foreach ( $links as $link ) {
 			$href = $link->getAttribute( 'href' );
@@ -147,6 +156,14 @@ class WTSA_Checker_Links extends WTSA_Checker_Base {
 				strpos( $href, 'mailto:' ) === 0 ||
 				strpos( $href, 'tel:' ) === 0 ) {
 				continue;
+			}
+
+			// Check for email addresses without mailto: prefix.
+			if ( preg_match( '/^[^@\s\/]+@[^@\s\/]+\.[^@\s\/]+$/', $href ) ) {
+				if ( count( $naked_email_links ) < 10 ) {
+					$naked_email_links[] = $href;
+				}
+				continue; // Don't process as regular link.
 			}
 
 			// Normalize URL.
@@ -239,6 +256,17 @@ class WTSA_Checker_Links extends WTSA_Checker_Base {
 			);
 		}
 
+		if ( ! empty( $naked_email_links ) ) {
+			$issues[] = $this->create_issue(
+				'email_missing_mailto',
+				$url,
+				array(
+					'count'  => count( $naked_email_links ),
+					'emails' => $naked_email_links,
+				)
+			);
+		}
+
 		return $issues;
 	}
 
@@ -272,7 +300,7 @@ class WTSA_Checker_Links extends WTSA_Checker_Base {
 		$response = wp_remote_head(
 			$url,
 			array(
-				'timeout'     => 5,
+				'timeout'     => 2, // Reduced from 5s for performance.
 				'redirection' => 0,
 				'sslverify'   => false,
 			)

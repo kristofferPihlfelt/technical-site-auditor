@@ -3,7 +3,7 @@
  * Plugin Name: Technical Site Auditor
  * Plugin URI:        https://pihlfelt.se/plugins/wp-technical-site-auditor
  * Description:       A comprehensive technical audit and optimization tool for WordPress. Identifies SEO issues, performance bottlenecks, database problems, and security risks.
- * Version: 3.0.0
+ * Version: 3.0.2
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            Kristoffer Pihlfelt
@@ -13,7 +13,7 @@
  * Text Domain:       technical-site-auditor
  * Domain Path:       /languages
  *
- * Build: free (2026-03-18 15:23:57)
+ * Build: free (2026-04-27 10:06:13)
 
  * @package WTSA
  */
@@ -28,7 +28,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  *
  * @var string
  */
-define( 'WTSA_VERSION', '3.0.0' );
+define( 'WTSA_VERSION', '3.0.2' );
 
 /**
  * Plugin file path.
@@ -94,8 +94,8 @@ function wtsa_activate() {
 				'scan_taxonomies' => array( 'category', 'post_tag' ),
 				'scan_authors'    => false,
 				'exclude_urls'    => array(),
-				'batch_size'      => 50,
-				'request_timeout' => 30,
+				'batch_size'      => 5, // URLs per request (adjustable in settings).
+				'request_timeout' => 10, // 10 second timeout per URL.
 				'user_agent'      => 'WTSA Bot/' . WTSA_VERSION,
 			)
 		);
