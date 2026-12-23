@@ -2,6 +2,13 @@
 /**
  * Add Noopener Fixer.
  *
+ * Adds rel="noopener" to links in post and page content that open in a new
+ * tab (target="_blank") and have neither noopener nor noreferrer.
+ *
+ * Scope: the_content only. Links in menus, widgets, the theme's header and
+ * footer and page-builder templates are not touched - the external-links
+ * checker reports those as guided issues.
+ *
  * @package WTSA
  */
 
@@ -16,6 +23,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WTSA_Fixer_Add_Noopener extends WTSA_Fixer_Base {
 
 	/**
+	 * The option that switches the runtime filter on.
+	 */
+	const OPTION = 'wtsa_add_noopener';
+
+	/**
 	 * Get action slug.
 	 *
 	 * @return string
@@ -25,12 +37,21 @@ class WTSA_Fixer_Add_Noopener extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Get name.
+	 *
+	 * @return string
+	 */
+	public function get_name() {
+		return __( 'Add noopener to New-Tab Content Links', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Add rel="noopener" to external links with target="_blank"', 'technical-site-auditor' );
+		return __( 'Adds rel="noopener" to links in post and page content that open in a new tab (target="_blank") and have neither noopener nor noreferrer. Links in menus, widgets and theme templates are not changed. Current browsers already treat such links as noopener, so this is hardening for older browsers.', 'technical-site-auditor' );
 	}
 
 	/**
@@ -52,6 +73,15 @@ class WTSA_Fixer_Add_Noopener extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * The option that stores this fix's state.
+	 *
+	 * @return string
+	 */
+	public function get_option_name() {
+		return self::OPTION;
+	}
+
+	/**
 	 * Check if can apply.
 	 *
 	 * @return bool
@@ -70,7 +100,7 @@ class WTSA_Fixer_Add_Noopener extends WTSA_Fixer_Base {
 			'option',
 			$this->get_action(),
 			$this->get_description(),
-			array( 'was_missing' => true ),
+			array( 'option_was_set' => (bool) get_option( self::OPTION ) ),
 			1,
 			true
 		);
@@ -82,11 +112,11 @@ class WTSA_Fixer_Add_Noopener extends WTSA_Fixer_Base {
 			);
 		}
 
-		update_option( 'wtsa_add_noopener', true );
+		update_option( self::OPTION, true );
 
 		return array(
 			'success'   => true,
-			'message'   => __( 'noopener will be automatically added to external links.', 'technical-site-auditor' ),
+			'message'   => __( 'rel="noopener" is now added to new-tab links in post and page content when the page is displayed. The stored content is not changed. Links in menus, widgets and theme templates must be fixed where they are defined.', 'technical-site-auditor' ),
 			'backup_id' => $backup_id,
 		);
 	}
@@ -98,56 +128,148 @@ class WTSA_Fixer_Add_Noopener extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function revert( $backup_data ) {
-		delete_option( 'wtsa_add_noopener' );
+		unset( $backup_data );
+
+		delete_option( self::OPTION );
 
 		return array(
 			'success' => true,
-			'message' => __( 'noopener auto-add disabled.', 'technical-site-auditor' ),
+			'message' => __( 'Content links are shown exactly as stored again (rel="noopener" is no longer added).', 'technical-site-auditor' ),
 		);
 	}
 }
 
-// Filter content to add noopener.
+// Runtime: post and page content only. No init hook involved, so the
+// init-priority rule does not apply here.
 add_filter( 'the_content', 'wtsa_add_noopener_to_content', 999 );
 
 /**
- * Add noopener to external links in content.
+ * Add rel="noopener" to new-tab links in content.
+ *
+ * Only real <a> elements are touched (never <area>, <abbr> or any other tag
+ * whose name starts with "a"), only the rel attribute itself is read and
+ * written (never data-rel or aria-*), and a link that already carries
+ * noopener or noreferrer is left alone.
  *
  * @param string $content Post content.
  * @return string
  */
 function wtsa_add_noopener_to_content( $content ) {
-	if ( ! get_option( 'wtsa_add_noopener' ) ) {
+	if ( ! is_string( $content ) || '' === $content || ! get_option( 'wtsa_add_noopener' ) ) {
 		return $content;
 	}
 
-	// Find all links with target="_blank".
-	$pattern = '/<a([^>]*target=["\']_blank["\'][^>]*)>/i';
+	if ( false === stripos( $content, '_blank' ) ) {
+		return $content;
+	}
 
-	$content = preg_replace_callback(
-		$pattern,
-		function ( $matches ) {
-			$tag = $matches[0];
+	if ( class_exists( 'WP_HTML_Tag_Processor' ) ) {
+		$processor = new WP_HTML_Tag_Processor( $content );
+		$changed   = false;
 
-			// Skip if noopener already present.
-			if ( preg_match( '/rel=["\'][^"\']*noopener[^"\']*["\']/', $tag ) ) {
-				return $tag;
+		while ( $processor->next_tag( array( 'tag_name' => 'a' ) ) ) {
+			$target = $processor->get_attribute( 'target' );
+
+			if ( ! is_string( $target ) || '_blank' !== strtolower( trim( $target ) ) ) {
+				continue;
 			}
 
-			// Check if rel attribute exists.
-			if ( preg_match( '/rel=["\']([^"\']*)["\']/', $tag, $rel_match ) ) {
-				// Add noopener to existing rel.
-				$new_rel = trim( $rel_match[1] . ' noopener' );
-				$tag     = str_replace( $rel_match[0], 'rel="' . $new_rel . '"', $tag );
-			} else {
-				// Add rel attribute.
-				$tag = str_replace( '<a', '<a rel="noopener"', $tag );
+			$rel    = $processor->get_attribute( 'rel' );
+			$rel    = is_string( $rel ) ? $rel : '';
+			$tokens = wtsa_noopener_rel_tokens( $rel );
+
+			if ( in_array( 'noopener', $tokens, true ) || in_array( 'noreferrer', $tokens, true ) ) {
+				continue;
 			}
 
-			return $tag;
-		},
+			$processor->set_attribute( 'rel', trim( $rel . ' noopener' ) );
+			$changed = true;
+		}
+
+		return $changed ? $processor->get_updated_html() : $content;
+	}
+
+	// WordPress < 6.2: a strict tag matcher. "<a" must be followed by
+	// whitespace or ">", so <abbr>, <area> and <address> never match.
+	$result = preg_replace_callback(
+		'/<a(\s[^>]*)?>/i',
+		'wtsa_noopener_rewrite_tag',
 		$content
 	);
 
-	return $content;
+	// A regex failure (backtrack limit on huge content) returns null; never
+	// blank the content because of it.
+	return is_string( $result ) ? $result : $content;
+}
+
+/**
+ * Lower-case rel tokens.
+ *
+ * @param string $rel Raw rel value.
+ * @return string[]
+ */
+function wtsa_noopener_rel_tokens( $rel ) {
+	$tokens = preg_split( '/\s+/', strtolower( trim( (string) $rel ) ) );
+
+	return is_array( $tokens ) ? array_filter( $tokens ) : array();
+}
+
+/**
+ * Rewrite one <a> start tag (fallback parser for WordPress < 6.2).
+ *
+ * @param array $matches preg match: 0 = whole tag, 1 = attribute string.
+ * @return string
+ */
+function wtsa_noopener_rewrite_tag( $matches ) {
+	$tag        = $matches[0];
+	$attributes = isset( $matches[1] ) ? $matches[1] : '';
+
+	if ( '' === $attributes ) {
+		return $tag;
+	}
+
+	// name, optionally = "value" | 'value' | value.
+	if ( ! preg_match_all( '/([^\s=\/>"\']+)(?:\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+))?/', $attributes, $found, PREG_SET_ORDER ) ) {
+		return $tag;
+	}
+
+	$target  = null;
+	$rel     = null;
+	$rel_raw = '';
+
+	foreach ( $found as $attribute ) {
+		$name  = strtolower( $attribute[1] );
+		$value = isset( $attribute[2] ) ? trim( $attribute[2], '"\'' ) : '';
+
+		if ( 'target' === $name && null === $target ) {
+			$target = $value;
+		} elseif ( 'rel' === $name && null === $rel ) {
+			$rel     = $value;
+			$rel_raw = $attribute[0];
+		}
+	}
+
+	if ( null === $target || '_blank' !== strtolower( trim( html_entity_decode( $target, ENT_QUOTES ) ) ) ) {
+		return $tag;
+	}
+
+	$tokens = wtsa_noopener_rel_tokens( null === $rel ? '' : $rel );
+
+	if ( in_array( 'noopener', $tokens, true ) || in_array( 'noreferrer', $tokens, true ) ) {
+		return $tag;
+	}
+
+	if ( null === $rel ) {
+		// No rel attribute at all: add one right after "<a".
+		return '<a rel="noopener"' . $attributes . substr( $tag, 2 + strlen( $attributes ) );
+	}
+
+	$new_rel = 'rel="' . esc_attr( trim( $rel . ' noopener' ) ) . '"';
+	$pos     = strpos( $tag, $rel_raw );
+
+	if ( false === $pos ) {
+		return $tag;
+	}
+
+	return substr( $tag, 0, $pos ) . $new_rel . substr( $tag, $pos + strlen( $rel_raw ) );
 }

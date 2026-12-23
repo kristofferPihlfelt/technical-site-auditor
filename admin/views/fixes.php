@@ -1,9 +1,8 @@
 <?php
 /**
- * Fixes Admin View.
+ * Fixes page: Recommended | All fixes | Applied & history.
  *
- * Shows active optimizations from the SINGLE source of truth (individual options).
- * Also shows fix history from backup manager for reverting.
+ * Undo lives on the Applied & history tab, and only there.
  *
  * @package WTSA
  */
@@ -13,293 +12,296 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-// Check if Unified Optimizer exists (premium only).
-$has_unified_optimizer = class_exists( 'WTSA_Unified_Optimizer' );
+$tab         = WTSA_Admin::current_tab( array( 'recommended', 'all', 'applied' ), 'recommended' );
+$scan        = WTSA_Admin::get_latest_completed_scan();
+$cards       = WTSA_Admin::get_fix_cards();
+$recommended = WTSA_Admin::get_recommended_cards();
+$active_rows = WTSA_Admin::get_active_fix_rows();
+$history     = WTSA_Admin::get_fix_history( 100 );
+$categories  = WTSA_Admin::fix_categories();
 
-if ( $has_unified_optimizer ) {
-	// Premium version - get active fixes from Unified Optimizer.
-	$optimizer    = WTSA_Unified_Optimizer::instance();
-	$active_slugs = $optimizer->get_active();
-	$all_items    = $optimizer->get_all_items();
-
-	// Build active fixes array from optimizer.
-	$active = array();
-	foreach ( $active_slugs as $slug ) {
-		if ( isset( $all_items[ $slug ] ) ) {
-			$item     = $all_items[ $slug ];
-			$active[] = array(
-				'id'              => $slug,
-				'fix_action'      => $slug,
-				'fix_description' => $item['name'],
-				'fix_type'        => $item['type'],
-				'applied_at'      => '',
-				'applied_by'      => 0,
-				'affected_items'  => 1,
-				'can_revert'      => ! empty( $item['revert'] ),
-			);
-		}
+// "Active now" lists everything that can be undone right now: switched-on
+// fixes plus one-time cleanup runs that still have their undo record. The
+// runs are appended here so the two tables cannot disagree.
+$tsa_undoable_runs = 0;
+foreach ( $history as $tsa_run ) {
+	if ( empty( $tsa_run['one_time'] ) || empty( $tsa_run['undoable'] ) ) {
+		continue;
 	}
-} else {
-	// Free version - check for leftover options from premium.
-	// Must match ajax_cleanup_optimizations in class-admin.php exactly.
-	$optimization_options = array(
-		// Cleanup / Bloat Removal.
-		'disable_emoji'              => array( 'wtsa_disable_emoji', 'Disable Emoji Scripts', 'runtime' ),
-		'disable_oembed'             => array( 'wtsa_disable_oembed', 'Disable oEmbed', 'runtime' ),
-		'remove_rsd_link'            => array( 'wtsa_disable_rsd_link', 'Remove RSD Link', 'runtime' ),
-		'remove_wlw_manifest'        => array( 'wtsa_disable_wlw_manifest', 'Remove WLW Manifest', 'runtime' ),
-		'remove_shortlink'           => array( 'wtsa_disable_shortlink', 'Remove Shortlink', 'runtime' ),
-		'remove_feed_links'          => array( 'wtsa_disable_feed_links', 'Remove Feed Links', 'runtime' ),
-		'remove_wp_version'          => array( 'wtsa_remove_generator', 'Hide WordPress Version', 'runtime' ),
-		'hide_welcome_panel'         => array( 'wtsa_hide_welcome_panel', 'Hide Welcome Panel', 'runtime' ),
-		'disable_comments'           => array( 'wtsa_disable_comments', 'Disable Comments', 'runtime' ),
-		'disable_comments_menu'      => array( 'wtsa_disable_comments_menu', 'Hide Comments Menu', 'runtime' ),
-		'disable_dashboard_widgets'  => array( 'wtsa_clean_dashboard_widgets', 'Remove Dashboard Widgets', 'runtime' ),
-		'disable_admin_footer'       => array( 'wtsa_disable_admin_footer', 'Remove Admin Footer Text', 'runtime' ),
-		'simplify_admin_bar'         => array( 'wtsa_simplify_admin_bar', 'Simplify Admin Bar', 'runtime' ),
-		'disable_update_nags'        => array( 'wtsa_disable_update_nags', 'Disable Update Nags', 'runtime' ),
-		'disable_unused_widgets'     => array( 'wtsa_unregister_unused_widgets', 'Disable Unused Widgets', 'runtime' ),
-
-		// Performance.
-		'disable_jquery_migrate'     => array( 'wtsa_disable_jquery_migrate', 'Disable jQuery Migrate', 'runtime' ),
-		'remove_query_strings'       => array( 'wtsa_remove_query_strings', 'Remove Query Strings', 'runtime' ),
-		'optimize_heartbeat'         => array( 'wtsa_optimize_heartbeat', 'Optimize Heartbeat API', 'runtime' ),
-		'disable_dashicons_frontend' => array( 'wtsa_disable_dashicons_frontend', 'Disable Dashicons on Frontend', 'runtime' ),
-		'lazy_load_iframes'          => array( 'wtsa_lazy_load_iframes', 'Lazy Load Iframes', 'runtime' ),
-		'optimize_global_styles'     => array( 'wtsa_optimize_global_styles', 'Optimize Global Styles', 'runtime' ),
-		'disable_heartbeat_frontend' => array( 'wtsa_disable_heartbeat_frontend', 'Disable Heartbeat on Frontend', 'runtime' ),
-		'add_browser_caching'        => array( 'wtsa_add_browser_caching', 'Add Browser Caching', 'permanent' ),
-		'add_gzip_compression'       => array( 'wtsa_add_gzip_compression', 'Enable GZIP Compression', 'permanent' ),
-		'defer_render_blocking_js'   => array( 'wtsa_defer_render_blocking_js', 'Defer Render-Blocking JS', 'runtime' ),
-		'conditional_block_css'      => array( 'wtsa_conditional_block_css', 'Conditional Block CSS', 'runtime' ),
-		'elementor_optimize'         => array( 'wtsa_elementor_optimize', 'Optimize Elementor', 'permanent' ),
-		'divi_optimize'              => array( 'wtsa_divi_optimize', 'Optimize Divi', 'permanent' ),
-
-		// Security.
-		'disable_xmlrpc'             => array( 'wtsa_disable_xmlrpc', 'Disable XML-RPC', 'runtime' ),
-		'disable_file_editing'       => array( 'wtsa_disable_file_editing', 'Disable File Editing', 'runtime' ),
-		'block_user_enumeration'     => array( 'wtsa_block_author_enumeration', 'Block User Enumeration', 'runtime' ),
-		'disable_pingbacks'          => array( 'wtsa_disable_pingbacks', 'Disable Pingbacks', 'runtime' ),
-		'disable_application_passwords' => array( 'wtsa_disable_application_passwords', 'Disable Application Passwords', 'runtime' ),
-		'add_security_headers'       => array( 'wtsa_security_headers_php', 'Add Security Headers', 'runtime' ),
-		'hide_php_version'           => array( 'wtsa_hide_php_version', 'Hide PHP Version', 'runtime' ),
-		'restrict_rest_api'          => array( 'wtsa_restrict_rest_api', 'Restrict REST API', 'runtime' ),
-		'disable_rest_users'         => array( 'wtsa_disable_rest_users', 'Hide Users from REST API', 'runtime' ),
-		'add_hsts_header'            => array( 'wtsa_add_hsts_header', 'Add HSTS Header', 'runtime' ),
-		'block_install_php'          => array( 'wtsa_block_install_php', 'Block install.php', 'permanent' ),
-		'protect_debug_log'          => array( 'wtsa_protect_debug_log', 'Protect Debug Log', 'permanent' ),
-		'disable_directory_listing'  => array( 'wtsa_disable_directory_listing', 'Disable Directory Listing', 'permanent' ),
-		'delete_readme'              => array( 'wtsa_delete_readme', 'Delete Readme Files', 'permanent' ),
-		'enable_auto_updates'        => array( 'wtsa_enable_auto_updates', 'Enable Auto Updates', 'runtime' ),
-		'add_noopener'               => array( 'wtsa_add_noopener', 'Add Noopener to External Links', 'runtime' ),
-
-		// Database.
-		'clean_transients'           => array( 'wtsa_clean_transients', 'Clean Transients', 'database' ),
-		'clean_revisions'            => array( 'wtsa_clean_revisions', 'Clean Revisions', 'database' ),
-		'clean_spam'                 => array( 'wtsa_clean_spam', 'Clean Spam Comments', 'database' ),
-		'clean_trash'                => array( 'wtsa_clean_trash', 'Clean Trash', 'database' ),
-		'optimize_tables'            => array( 'wtsa_optimize_tables', 'Optimize Tables', 'database' ),
-		'clean_orphaned_cron'        => array( 'wtsa_clean_orphaned_cron', 'Clean Orphaned Cron', 'database' ),
-		'clean_auto_drafts'          => array( 'wtsa_clean_auto_drafts', 'Clean Auto Drafts', 'database' ),
-		'limit_revisions'            => array( 'wtsa_limit_revisions', 'Limit Post Revisions', 'runtime' ),
-
-		// Accessibility.
-		'add_html_lang'              => array( 'wtsa_add_html_lang', 'Add HTML Lang Attribute', 'runtime' ),
-
-		// WooCommerce.
-		'disable_cart_fragments'     => array( 'wtsa_disable_cart_fragments', 'Disable Cart Fragments', 'runtime' ),
-		'conditional_wc_assets'      => array( 'wtsa_conditional_wc_assets', 'Conditional WC Assets', 'runtime' ),
-		'disable_password_meter'     => array( 'wtsa_disable_password_meter', 'Disable Password Meter', 'runtime' ),
-		'disable_wc_blocks'          => array( 'wtsa_disable_wc_blocks', 'Disable WC Blocks', 'runtime' ),
-		'disable_marketing_hub'      => array( 'wtsa_disable_marketing_hub', 'Disable Marketing Hub', 'runtime' ),
-		'disable_marketplace_suggestions' => array( 'wtsa_disable_marketplace_suggestions', 'Disable Marketplace Suggestions', 'runtime' ),
+	++$tsa_undoable_runs;
+	$active_rows[] = array(
+		'slug'       => $tsa_run['action'],
+		'name'       => $tsa_run['name'],
+		'note'       => '',
+		'applied_at' => isset( $tsa_run['applied_at'] ) ? $tsa_run['applied_at'] : '',
+		'undo'       => 'record',
+		'backup_id'  => (int) $tsa_run['id'],
+		'one_time'   => true,
 	);
-
-	// Find active options.
-	$active = array();
-	foreach ( $optimization_options as $slug => $data ) {
-		if ( get_option( $data[0] ) ) {
-			$active[] = array(
-				'id'              => $slug,
-				'fix_action'      => $slug,
-				'fix_description' => $data[1],
-				'fix_type'        => $data[2],
-				'applied_at'      => '',
-				'applied_by'      => 0,
-				'affected_items'  => 1,
-				'can_revert'      => true,
-			);
-		}
-	}
 }
 
-// Get history from backup manager (for actual undo capability with backup data).
-$manager = class_exists( 'WTSA_Fixer_Manager' ) ? new WTSA_Fixer_Manager() : null;
-$history = $manager ? $manager->get_history( 50 ) : array();
+// Fixes without a card (applied from the Issues page, e.g. title-tag support
+// or a noindex fix) are switched on too: list their undo record here as well,
+// once per fix (the history is newest first), unless a card row covers it.
+foreach ( $history as $tsa_run ) {
+	if ( ! empty( $tsa_run['one_time'] ) || empty( $tsa_run['undoable'] ) || isset( $active_rows[ $tsa_run['action'] ] ) ) {
+		continue;
+	}
+	$active_rows[ $tsa_run['action'] ] = array(
+		'slug'       => $tsa_run['action'],
+		'name'       => $tsa_run['name'],
+		'note'       => '',
+		'applied_at' => isset( $tsa_run['applied_at'] ) ? $tsa_run['applied_at'] : '',
+		'undo'       => 'record',
+		'backup_id'  => (int) $tsa_run['id'],
+	);
+}
 
-// Check if being used as a partial (in combined view).
-$is_partial = isset( $is_partial ) ? $is_partial : false;
+// Only the categories this build has cards for (the free build has no SEO or
+// WooCommerce fixes, so neither appears in its filter or as a section).
+$tsa_used   = array_unique( wp_list_pluck( $cards, 'category' ) );
+$categories = array_intersect_key( $categories, array_flip( $tsa_used ) );
+
+$tabs = array(
+	'recommended' => array( __( 'Recommended', 'technical-site-auditor' ), 'star-filled', count( $recommended ) ),
+	'all'         => array( __( 'All fixes', 'technical-site-auditor' ), 'admin-tools', count( $cards ) ),
+	'applied'     => array( __( 'Applied & history', 'technical-site-auditor' ), 'backup', count( $active_rows ) ),
+);
 ?>
+<div class="wrap tsa-wrap tsa-page-fixes">
+	<h1><?php esc_html_e( 'Fixes', 'technical-site-auditor' ); ?></h1>
 
-<?php if ( ! $is_partial ) : ?>
-<div class="wrap tsa-wrap">
-	<h1><?php esc_html_e( 'Auto-Fix Manager', 'technical-site-auditor' ); ?></h1>
-<?php endif; ?>
+	<?php WTSA_Admin::tab_bar( 'fixes', $tabs, $tab ); ?>
 
-	<?php if ( ! wtsa_is_premium() ) : ?>
-		<?php if ( ! empty( $active ) ) : ?>
-			<div class="notice notice-warning">
-				<p>
-					<strong><?php esc_html_e( 'Active optimizations detected.', 'technical-site-auditor' ); ?></strong>
-					<?php esc_html_e( 'You have optimizations that were applied with a Premium license. You can deactivate these below, but applying new optimizations requires Premium.', 'technical-site-auditor' ); ?>
-				</p>
+	<div class="tsa-notices" id="wtsa-notices" aria-live="polite"></div>
+
+	<?php if ( 'recommended' === $tab ) : ?>
+
+		<?php if ( ! $scan ) : ?>
+			<div class="tsa-card tsa-empty">
+				<p><?php esc_html_e( 'Recommendations come from your latest scan. Run a scan first.', 'technical-site-auditor' ); ?></p>
+				<p><a class="button button-primary" href="<?php echo esc_url( wtsa_admin_url( 'issues' ) ); ?>"><?php esc_html_e( 'Go to Issues and run a scan', 'technical-site-auditor' ); ?></a></p>
+			</div>
+		<?php elseif ( empty( $recommended ) ) : ?>
+			<div class="tsa-card tsa-empty">
+				<p><?php esc_html_e( 'No one-click fix matches an open issue of the latest scan. The remaining issues have manual instructions under "How to fix" on the Issues page.', 'technical-site-auditor' ); ?></p>
 			</div>
 		<?php else : ?>
-			<div class="notice notice-info">
-				<p>
-					<?php esc_html_e( 'Applying new optimizations requires a Premium license.', 'technical-site-auditor' ); ?>
-					<a href="<?php echo esc_url( admin_url( 'admin.php?page=wtsa-settings&tab=license' ) ); ?>">
-						<?php esc_html_e( 'View License Options', 'technical-site-auditor' ); ?>
-					</a>
-				</p>
-			</div>
-		<?php endif; ?>
-	<?php endif; ?>
-
-	<!-- Active Optimizations Section -->
-	<div class="tsa-card">
-		<h2>
-			<?php esc_html_e( 'Active Optimizations', 'technical-site-auditor' ); ?>
-			<span class="tsa-badge"><?php echo count( $active ); ?></span>
-			<?php
-			// Count how many active fixes can be reverted.
-			$revertable_count = 0;
-			foreach ( $active as $fix ) {
-				if ( ! empty( $fix['can_revert'] ) ) {
-					$revertable_count++;
+			<p class="tsa-intro">
+				<?php
+				printf(
+					/* translators: %s: date of the scan */
+					esc_html__( 'These fixes resolve issues your latest scan (%s) found. Each stores what it changes first, so you can undo it under Applied & history.', 'technical-site-auditor' ),
+					esc_html( date_i18n( get_option( 'date_format' ), strtotime( $scan['completed_at'] ) ) )
+				);
+				?>
+			</p>
+			<div class="tsa-fix-grid">
+				<?php
+				foreach ( $recommended as $card ) {
+					WTSA_Admin::partial( 'fix-card', array( 'card' => $card ) );
 				}
-			}
-			if ( $revertable_count > 1 ) :
-			?>
-				<button type="button"
-					class="button button-secondary tsa-revert-all"
-					style="margin-left: auto;">
-					<?php
-					printf(
-						/* translators: %d: number of optimizations */
-						esc_html__( 'Deactivate All (%d)', 'technical-site-auditor' ),
-						absint( $revertable_count )
-					);
-					?>
-				</button>
-			<?php endif; ?>
-		</h2>
+				?>
+			</div>
+		<?php endif; ?>
 
-		<?php if ( empty( $active ) ) : ?>
-			<p class="tsa-empty-state">
-				<?php esc_html_e( 'No optimizations currently active.', 'technical-site-auditor' ); ?>
+	<?php elseif ( 'all' === $tab ) : ?>
+
+		<?php  ?>
+
+		<div class="tsa-fix-filters" role="search">
+			<label for="wtsa-fix-search"><?php esc_html_e( 'Search fixes', 'technical-site-auditor' ); ?></label>
+			<input type="search" id="wtsa-fix-search" class="tsa-js-fix-search" aria-controls="wtsa-fix-list">
+			<label for="wtsa-fix-category"><?php esc_html_e( 'Category', 'technical-site-auditor' ); ?></label>
+			<select id="wtsa-fix-category" class="tsa-js-fix-category" aria-controls="wtsa-fix-list">
+				<option value=""><?php esc_html_e( 'All', 'technical-site-auditor' ); ?></option>
+				<?php foreach ( $categories as $slug => $category ) : ?>
+					<option value="<?php echo esc_attr( $slug ); ?>"><?php echo esc_html( $category[0] ); ?></option>
+				<?php endforeach; ?>
+			</select>
+			<span class="tsa-muted tsa-js-fix-count" aria-live="polite"></span>
+		</div>
+
+		<div id="wtsa-fix-list">
+			<?php foreach ( $categories as $slug => $category ) : ?>
+				<?php
+				$tsa_in_cat = array_filter(
+					$cards,
+					static function ( $card ) use ( $slug ) {
+						return $card['category'] === $slug;
+					}
+				);
+
+				if ( empty( $tsa_in_cat ) ) {
+					continue;
+				}
+				?>
+				<section class="tsa-fix-category" data-category="<?php echo esc_attr( $slug ); ?>">
+					<h2><span class="dashicons dashicons-<?php echo esc_attr( $category[1] ); ?>" aria-hidden="true"></span> <?php echo esc_html( $category[0] ); ?> <span class="tsa-tab-count"><?php echo esc_html( count( $tsa_in_cat ) ); ?></span></h2>
+					<div class="tsa-fix-grid">
+						<?php
+						foreach ( $tsa_in_cat as $card ) {
+							WTSA_Admin::partial( 'fix-card', array( 'card' => $card ) );
+						}
+						?>
+					</div>
+				</section>
+			<?php endforeach; ?>
+			<p class="tsa-muted tsa-js-fix-none" hidden><?php esc_html_e( 'Nothing matches your search.', 'technical-site-auditor' ); ?></p>
+		</div>
+
+	<?php else : ?>
+
+
+		<section class="tsa-card">
+			<h2><?php esc_html_e( 'Active now', 'technical-site-auditor' ); ?></h2>
+			<p class="tsa-muted"><?php esc_html_e( 'Fixes that are switched on, and cleanup runs that can still be undone. Undo restores what a fix changed, from the copy stored when it was applied. Undo records are kept for 30 days; database cleanup runs can only be undone within that time.', 'technical-site-auditor' ); ?>
+				<?php  ?>
 			</p>
-		<?php else : ?>
-			<table class="tsa-table widefat striped">
-				<thead>
-					<tr>
-						<th><?php esc_html_e( 'Optimization', 'technical-site-auditor' ); ?></th>
-						<th><?php esc_html_e( 'Type', 'technical-site-auditor' ); ?></th>
-						<th><?php esc_html_e( 'Actions', 'technical-site-auditor' ); ?></th>
-					</tr>
-				</thead>
-				<tbody>
-					<?php foreach ( $active as $fix ) : ?>
+
+			<?php if ( empty( $active_rows ) ) : ?>
+				<p class="tsa-empty"><?php esc_html_e( 'Nothing is switched on and no run can be undone.', 'technical-site-auditor' ); ?></p>
+			<?php else : ?>
+				<?php
+				$tsa_undoable = array_filter(
+					$active_rows,
+					static function ( $row ) {
+						return '' !== $row['undo'];
+					}
+				);
+				?>
+				<?php if ( count( $tsa_undoable ) > 1 ) : ?>
+					<p><button type="button" class="button tsa-js-undo-all"><?php esc_html_e( 'Undo all', 'technical-site-auditor' ); ?></button></p>
+				<?php endif; ?>
+				<table class="widefat striped tsa-table tsa-js-active-table">
+					<thead>
 						<tr>
-							<td>
-								<strong><?php echo esc_html( $fix['fix_description'] ); ?></strong>
-							</td>
-							<td>
-								<span class="tsa-type-badge tsa-type-<?php echo esc_attr( $fix['fix_type'] ); ?>">
-									<?php echo esc_html( ucfirst( $fix['fix_type'] ) ); ?>
-								</span>
-							</td>
-							<td>
-								<?php if ( $fix['can_revert'] ) : ?>
-									<button type="button"
-										class="button tsa-deactivate-opt"
-										data-slug="<?php echo esc_attr( $fix['fix_action'] ); ?>"
-										data-description="<?php echo esc_attr( $fix['fix_description'] ); ?>">
-										<?php esc_html_e( 'Deactivate', 'technical-site-auditor' ); ?>
-									</button>
-								<?php else : ?>
-									<span class="tsa-no-revert" title="<?php esc_attr_e( 'This action cannot be undone', 'technical-site-auditor' ); ?>"><?php esc_html_e( 'Applied', 'technical-site-auditor' ); ?></span>
-								<?php endif; ?>
-							</td>
+							<th scope="col"><?php esc_html_e( 'Fix', 'technical-site-auditor' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Applied', 'technical-site-auditor' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Undo', 'technical-site-auditor' ); ?></th>
 						</tr>
-					<?php endforeach; ?>
-				</tbody>
-			</table>
-		<?php endif; ?>
-	</div>
-
-	<!-- Link to Optimize Page -->
-	<div class="tsa-card">
-		<h2><?php esc_html_e( 'Apply New Optimizations', 'technical-site-auditor' ); ?></h2>
-		<p><?php esc_html_e( 'To apply new optimizations and fixes, go to the Optimize page where you can browse all available options by category.', 'technical-site-auditor' ); ?></p>
-		<p>
-			<a href="<?php echo esc_url( admin_url( 'admin.php?page=wtsa-optimize' ) ); ?>" class="button button-primary">
-				<span class="dashicons dashicons-performance" style="vertical-align: middle; margin-right: 5px;"></span>
-				<?php esc_html_e( 'Go to Optimize Page', 'technical-site-auditor' ); ?>
-			</a>
-		</p>
-	</div>
-
-	<!-- History Section -->
-	<div class="tsa-card">
-		<h2><?php esc_html_e( 'Fix History', 'technical-site-auditor' ); ?></h2>
-
-		<?php if ( empty( $history ) ) : ?>
-			<p class="tsa-empty-state">
-				<?php esc_html_e( 'No fix history.', 'technical-site-auditor' ); ?>
-			</p>
-		<?php else : ?>
-			<table class="tsa-table widefat striped">
-				<thead>
-					<tr>
-						<th><?php esc_html_e( 'Fix', 'technical-site-auditor' ); ?></th>
-						<th><?php esc_html_e( 'Applied', 'technical-site-auditor' ); ?></th>
-						<th><?php esc_html_e( 'Status', 'technical-site-auditor' ); ?></th>
-					</tr>
-				</thead>
-				<tbody>
-					<?php foreach ( $history as $fix ) :
-						// Check actual active state from unified optimizer (source of truth).
-						$actual_active = in_array( $fix['fix_action'], $active_slugs, true );
-					?>
-						<tr class="<?php echo $actual_active ? '' : 'tsa-reverted'; ?>">
-							<td><?php echo esc_html( $fix['fix_description'] ); ?></td>
-							<td>
-								<?php echo esc_html( wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), strtotime( $fix['applied_at'] ) ) ); ?>
-							</td>
-							<td>
-								<?php if ( $actual_active ) : ?>
-									<span class="tsa-status tsa-status-active">
-										<?php esc_html_e( 'Active', 'technical-site-auditor' ); ?>
-									</span>
-								<?php else : ?>
-									<span class="tsa-status tsa-status-reverted">
-										<?php esc_html_e( 'Reverted', 'technical-site-auditor' ); ?>
-									</span>
-									<?php if ( ! empty( $fix['reverted_at'] ) ) : ?>
-									<br>
-									<small class="tsa-muted">
-										<?php echo esc_html( wp_date( get_option( 'date_format' ), strtotime( $fix['reverted_at'] ) ) ); ?>
-									</small>
+					</thead>
+					<tbody>
+						<?php foreach ( $active_rows as $row ) : ?>
+							<?php
+							
+							$tsa_switch = 'wtsa_cleanup_optimizations';
+							?>
+							<tr data-slug="<?php echo esc_attr( $row['slug'] ); ?>" data-name="<?php echo esc_attr( $row['name'] ); ?>">
+								<td data-label="<?php esc_attr_e( 'Fix', 'technical-site-auditor' ); ?>">
+									<strong><?php echo esc_html( $row['name'] ); ?></strong>
+									<?php if ( ! empty( $row['one_time'] ) ) : ?>
+										<span class="tsa-badge"><?php esc_html_e( 'Run', 'technical-site-auditor' ); ?></span>
 									<?php endif; ?>
-								<?php endif; ?>
-							</td>
+									<?php if ( '' !== $row['note'] ) : ?>
+										<br><span class="tsa-muted"><?php echo esc_html( $row['note'] ); ?></span>
+									<?php endif; ?>
+								</td>
+								<td data-label="<?php esc_attr_e( 'Applied', 'technical-site-auditor' ); ?>">
+									<?php echo '' !== $row['applied_at'] ? esc_html( date_i18n( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), strtotime( $row['applied_at'] ) ) ) : '&mdash;'; ?>
+								</td>
+								<td data-label="<?php esc_attr_e( 'Undo', 'technical-site-auditor' ); ?>">
+									<?php if ( 'record' === $row['undo'] ) : ?>
+										<button type="button" class="button tsa-js-undo" data-backup-id="<?php echo esc_attr( $row['backup_id'] ); ?>"><?php esc_html_e( 'Undo', 'technical-site-auditor' ); ?></button>
+									<?php elseif ( 'switch' === $row['undo'] ) : ?>
+										<button type="button" class="button tsa-js-undo" data-endpoint="<?php echo esc_attr( $tsa_switch ); ?>" data-slug="<?php echo esc_attr( $row['slug'] ); ?>"><?php esc_html_e( 'Undo', 'technical-site-auditor' ); ?></button>
+									<?php else : ?>
+										<span class="tsa-muted"><?php esc_html_e( 'Not reversible', 'technical-site-auditor' ); ?></span>
+									<?php endif; ?>
+									<div class="tsa-row-status" role="status"></div>
+								</td>
+							</tr>
+						<?php endforeach; ?>
+					</tbody>
+				</table>
+			<?php endif; ?>
+		</section>
+
+		<section class="tsa-card">
+			<h2><?php esc_html_e( 'History', 'technical-site-auditor' ); ?></h2>
+			<p class="tsa-muted"><?php esc_html_e( 'Every fix and cleanup run, newest first. One-time cleanups appear as runs; each run is undone on its own.', 'technical-site-auditor' ); ?></p>
+
+			<?php if ( empty( $history ) ) : ?>
+				<p class="tsa-empty"><?php esc_html_e( 'No fix has been applied yet.', 'technical-site-auditor' ); ?></p>
+			<?php else : ?>
+				<table class="widefat striped tsa-table">
+					<thead>
+						<tr>
+							<th scope="col"><?php esc_html_e( 'Fix', 'technical-site-auditor' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Applied', 'technical-site-auditor' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Status', 'technical-site-auditor' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Undo', 'technical-site-auditor' ); ?></th>
 						</tr>
-					<?php endforeach; ?>
-				</tbody>
-			</table>
-		<?php endif; ?>
-	</div>
-<?php if ( ! $is_partial ) : ?>
+					</thead>
+					<tbody>
+						<?php foreach ( $history as $row ) : ?>
+							<tr data-name="<?php echo esc_attr( $row['name'] ); ?>">
+								<td data-label="<?php esc_attr_e( 'Fix', 'technical-site-auditor' ); ?>">
+									<?php echo esc_html( $row['name'] ); ?>
+									<?php if ( $row['one_time'] ) : ?>
+										<span class="tsa-badge"><?php esc_html_e( 'Run', 'technical-site-auditor' ); ?></span>
+									<?php endif; ?>
+									<?php if ( (int) $row['affected_items'] > 1 ) : ?>
+										<br><span class="tsa-muted">
+											<?php
+											printf(
+												/* translators: %s: number of items */
+												esc_html( _n( '%s item', '%s items', (int) $row['affected_items'], 'technical-site-auditor' ) ),
+												esc_html( number_format_i18n( (int) $row['affected_items'] ) )
+											);
+											?>
+										</span>
+									<?php endif; ?>
+								</td>
+								<td data-label="<?php esc_attr_e( 'Applied', 'technical-site-auditor' ); ?>">
+									<?php echo esc_html( date_i18n( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), strtotime( $row['applied_at'] ) ) ); ?>
+								</td>
+								<td data-label="<?php esc_attr_e( 'Status', 'technical-site-auditor' ); ?>" class="tsa-js-history-status">
+									<?php if ( 'removed' === $row['status'] ) : ?>
+										<?php esc_html_e( 'This fix was removed in 3.3; nothing is active', 'technical-site-auditor' ); ?>
+									<?php elseif ( 'undone' === $row['status'] ) : ?>
+										<?php
+										printf(
+											/* translators: %s: date */
+											esc_html__( 'Undone %s', 'technical-site-auditor' ),
+											! empty( $row['reverted_at'] ) ? esc_html( date_i18n( get_option( 'date_format' ), strtotime( $row['reverted_at'] ) ) ) : ''
+										);
+										?>
+									<?php elseif ( 'done' === $row['status'] ) : ?>
+										<?php esc_html_e( 'Applied - this fix cannot be undone', 'technical-site-auditor' ); ?>
+									<?php elseif ( 'expired' === $row['status'] ) : ?>
+										<?php esc_html_e( 'Undo period ended', 'technical-site-auditor' ); ?>
+									<?php elseif ( empty( $row['can_revert'] ) ) : ?>
+										<?php esc_html_e( 'Applied - no undo copy (too large to back up)', 'technical-site-auditor' ); ?>
+									<?php else : ?>
+										<?php esc_html_e( 'Applied', 'technical-site-auditor' ); ?>
+										<?php if ( ! empty( $row['expires_at'] ) ) : ?>
+											<br><span class="tsa-muted">
+												<?php
+												printf(
+													/* translators: %s: date */
+													esc_html__( 'Undo possible until %s', 'technical-site-auditor' ),
+													esc_html( wp_date( get_option( 'date_format' ), strtotime( $row['expires_at'] . ' UTC' ) ) )
+												);
+												?>
+											</span>
+										<?php endif; ?>
+									<?php endif; ?>
+								</td>
+								<td data-label="<?php esc_attr_e( 'Undo', 'technical-site-auditor' ); ?>">
+									<?php if ( $row['undoable'] ) : ?>
+										<button type="button" class="button button-small tsa-js-undo" data-backup-id="<?php echo esc_attr( (int) $row['id'] ); ?>"><?php esc_html_e( 'Undo', 'technical-site-auditor' ); ?></button>
+									<?php else : ?>
+										<span class="tsa-muted">&mdash;</span>
+									<?php endif; ?>
+									<div class="tsa-row-status" role="status"></div>
+								</td>
+							</tr>
+						<?php endforeach; ?>
+					</tbody>
+				</table>
+			<?php endif; ?>
+		</section>
+
+	<?php endif; ?>
 </div>
-<?php endif; ?>

@@ -2,7 +2,13 @@
 /**
  * Lazy Load Iframes Fixer.
  *
- * Adds loading="lazy" attribute to iframes for better performance.
+ * Adds loading="lazy" to iframes in post and page content that have no
+ * loading attribute yet. The first iframe of the main content is left alone,
+ * like WordPress core does: it is usually above the fold (a hero video or
+ * map), and lazy-loading it would delay the largest paint.
+ *
+ * Scope: the_content only. Iframes in widgets, theme templates and
+ * page-builder sections outside the content are not touched.
  *
  * @package WTSA
  */
@@ -18,6 +24,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WTSA_Fixer_Lazy_Load_Iframes extends WTSA_Fixer_Base {
 
 	/**
+	 * On/off option.
+	 */
+	const OPTION = 'wtsa_lazy_load_iframes';
+
+	/**
 	 * Get action slug.
 	 *
 	 * @return string
@@ -27,12 +38,21 @@ class WTSA_Fixer_Lazy_Load_Iframes extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Get name.
+	 *
+	 * @return string
+	 */
+	public function get_name() {
+		return __( 'Lazy Load Content Iframes', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Add native lazy loading to iframes (YouTube, maps, etc.)', 'technical-site-auditor' );
+		return __( 'Adds loading="lazy" to iframes (videos, maps, embeds) in post and page content that do not have a loading attribute yet. The first iframe of the main content is left to load normally, as WordPress itself does, because it is usually visible straight away. Iframes in widgets and theme templates are not changed.', 'technical-site-auditor' );
 	}
 
 	/**
@@ -50,7 +70,16 @@ class WTSA_Fixer_Lazy_Load_Iframes extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function get_related_issues() {
-		return array( 'iframe_no_lazy', 'iframe_not_lazy', 'youtube_blocking', 'offscreen_images' );
+		return array( 'iframe_no_lazy' );
+	}
+
+	/**
+	 * The option that stores this fix's state.
+	 *
+	 * @return string
+	 */
+	public function get_option_name() {
+		return self::OPTION;
 	}
 
 	/**
@@ -63,24 +92,6 @@ class WTSA_Fixer_Lazy_Load_Iframes extends WTSA_Fixer_Base {
 	}
 
 	/**
-	 * Check if iframe lazy loading is already enabled.
-	 *
-	 * @return bool
-	 */
-	public function is_active() {
-		return parent::is_active() || get_option( 'wtsa_lazy_load_iframes' );
-	}
-
-	/**
-	 * Get legacy option name.
-	 *
-	 * @return string
-	 */
-	public function get_legacy_option_name() {
-		return 'wtsa_lazy_load_iframes';
-	}
-
-	/**
 	 * Apply the fix.
 	 *
 	 * @return array
@@ -90,7 +101,7 @@ class WTSA_Fixer_Lazy_Load_Iframes extends WTSA_Fixer_Base {
 			'option',
 			$this->get_action(),
 			$this->get_description(),
-			array( 'lazy_iframes_disabled' => true ),
+			array( 'option_was_set' => (bool) get_option( self::OPTION ) ),
 			1,
 			true
 		);
@@ -102,11 +113,11 @@ class WTSA_Fixer_Lazy_Load_Iframes extends WTSA_Fixer_Base {
 			);
 		}
 
-		update_option( 'wtsa_lazy_load_iframes', true );
+		update_option( self::OPTION, true );
 
 		return array(
 			'success'   => true,
-			'message'   => __( 'Lazy loading enabled for iframes. Embedded videos and maps will load only when scrolled into view.', 'technical-site-auditor' ),
+			'message'   => __( 'Iframes in post and page content now load lazily, except the first one in the main content. Iframes in widgets and theme templates are unchanged. Clear your page cache so visitors get the change.', 'technical-site-auditor' ),
 			'backup_id' => $backup_id,
 		);
 	}
@@ -118,61 +129,140 @@ class WTSA_Fixer_Lazy_Load_Iframes extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function revert( $backup_data ) {
-		delete_option( 'wtsa_lazy_load_iframes' );
+		unset( $backup_data );
+
+		delete_option( self::OPTION );
 
 		return array(
 			'success' => true,
-			'message' => __( 'Iframe lazy loading disabled.', 'technical-site-auditor' ),
+			'message' => __( 'Content iframes are printed unchanged again (WordPress\'s own lazy loading still applies).', 'technical-site-auditor' ),
 		);
 	}
 }
 
-/**
- * Add lazy loading to iframes via output buffering.
- */
-function wtsa_lazy_load_iframes_init() {
-	if ( ! get_option( 'wtsa_lazy_load_iframes' ) ) {
-		return;
-	}
-
-	// Don't modify in admin.
-	if ( is_admin() ) {
-		return;
-	}
-
-	// Use the_content filter for post content iframes.
-	add_filter( 'the_content', 'wtsa_lazy_load_iframes_content', 99 );
-
-	// Use embed_oembed_html for oEmbed iframes.
-	add_filter( 'embed_oembed_html', 'wtsa_lazy_load_iframes_content', 99 );
-}
-add_action( 'init', 'wtsa_lazy_load_iframes_init' );
+// Runtime: after core's wp_filter_content_tags (priority 12), so iframes core
+// already marked keep core's decision. Not an init hook.
+add_filter( 'the_content', 'wtsa_lazy_load_iframes_content', 99 );
 
 /**
- * Add loading="lazy" to iframes in content.
+ * Add loading="lazy" to content iframes without a loading attribute.
  *
- * @param string $content Content with iframes.
+ * @param string $content Content.
  * @return string
  */
 function wtsa_lazy_load_iframes_content( $content ) {
-	if ( empty( $content ) || strpos( $content, '<iframe' ) === false ) {
+	static $main_content_seen = false;
+
+	if ( ! is_string( $content ) || '' === $content || false === stripos( $content, '<iframe' ) ) {
 		return $content;
 	}
 
-	// Match iframes that don't already have loading attribute.
-	$pattern = '/<iframe([^>]*?)(?<!\bloading=["\'][^"\']*["\'])>/i';
+	if ( is_admin() || is_feed() || ! get_option( 'wtsa_lazy_load_iframes' ) ) {
+		return $content;
+	}
 
-	$content = preg_replace_callback( $pattern, function( $matches ) {
-		$attributes = $matches[1];
+	// The first iframe of the first main-loop content stays eager, like core
+	// (wp_get_loading_optimization_attributes). Secondary loops and widgets
+	// are not above-the-fold content, so they get no exemption.
+	$skip_first = false;
 
-		// Skip if already has loading attribute.
-		if ( stripos( $attributes, 'loading=' ) !== false ) {
-			return $matches[0];
+	if ( ! $main_content_seen && in_the_loop() && is_main_query() ) {
+		$main_content_seen = true;
+		$skip_first        = true;
+	}
+
+	$result = preg_replace_callback(
+		'/<iframe(?=[\s>\/])[^>]*>/i',
+		function ( $matches ) use ( &$skip_first, $content ) {
+			$tag    = $matches[0][0];
+			$offset = (int) $matches[0][1];
+
+			// A <noscript> fallback (the Google Tag Manager frame) and hidden
+			// or 0/1-pixel frames are not content: they are neither "the first
+			// iframe" nor worth lazy-loading. Same rule as the iframes checker
+			// (WTSA_Checker_Iframes::is_hidden_iframe()).
+			if ( wtsa_lazy_load_iframes_in_noscript( $content, $offset ) || wtsa_lazy_load_iframes_is_hidden( $tag ) ) {
+				return $tag;
+			}
+
+			if ( $skip_first ) {
+				$skip_first = false;
+				return $tag;
+			}
+
+			// Already decided by core, the author or another plugin.
+			if ( preg_match( '/\sloading\s*=/i', $tag ) ) {
+				return $tag;
+			}
+
+			return preg_replace( '/^<iframe/i', '<iframe loading="lazy"', $tag );
+		},
+		$content,
+		-1,
+		$count,
+		PREG_OFFSET_CAPTURE
+	);
+
+	// A regex failure returns null; never blank out the content.
+	return is_string( $result ) ? $result : $content;
+}
+
+/**
+ * Whether the byte offset lies inside a <noscript> element.
+ *
+ * @param string $content Content.
+ * @param int    $offset  Byte offset of the iframe tag.
+ * @return bool
+ */
+function wtsa_lazy_load_iframes_in_noscript( $content, $offset ) {
+	$before = strtolower( substr( $content, 0, $offset ) );
+	$open   = strrpos( $before, '<noscript' );
+
+	if ( false === $open ) {
+		return false;
+	}
+
+	$close = strrpos( $before, '</noscript' );
+
+	return false === $close || $close < $open;
+}
+
+/**
+ * Whether an iframe tag is invisible: the hidden attribute, display:none or
+ * visibility:hidden inline, or a 0/1-pixel width or height (attribute or
+ * inline style).
+ *
+ * @param string $tag Opening iframe tag.
+ * @return bool
+ */
+function wtsa_lazy_load_iframes_is_hidden( $tag ) {
+	// The hidden attribute, looked for outside the quoted attribute values
+	// (title="hidden gems" is not hidden).
+	$bare = preg_replace( '/"[^"]*"|\'[^\']*\'/', '""', $tag );
+
+	if ( is_string( $bare ) && preg_match( '/\shidden(?:\s|=|>|\/)/i', $bare ) ) {
+		return true;
+	}
+
+	if ( preg_match_all( '/\s(width|height)\s*=\s*["\']?\s*([0-9.]+)\s*(?:px)?\s*["\']?/i', $tag, $sizes, PREG_SET_ORDER ) ) {
+		foreach ( $sizes as $size ) {
+			if ( (float) $size[2] <= 1 ) {
+				return true;
+			}
+		}
+	}
+
+	if ( preg_match( '/\sstyle\s*=\s*("([^"]*)"|\'([^\']*)\')/i', $tag, $style ) ) {
+		$css = strtolower( preg_replace( '/\s+/', '', isset( $style[3] ) && '' !== $style[3] ? $style[3] : $style[2] ) );
+
+		if ( false !== strpos( $css, 'display:none' ) || false !== strpos( $css, 'visibility:hidden' ) ) {
+			return true;
 		}
 
-		// Add loading="lazy" attribute.
-		return '<iframe' . $attributes . ' loading="lazy">';
-	}, $content );
+		if ( preg_match( '/(?:^|;)(?:width|height):(?:0|1)(?:px)?(?:;|$|!)/', $css ) ) {
+			return true;
+		}
+	}
 
-	return $content;
+	return false;
 }

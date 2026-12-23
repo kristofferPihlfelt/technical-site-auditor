@@ -16,6 +16,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WTSA_Fixer_Disable_jQuery_Migrate extends WTSA_Fixer_Base {
 
 	/**
+	 * On/off option.
+	 */
+	const OPTION = 'wtsa_jquery_migrate_disabled';
+
+	/**
 	 * Get action slug.
 	 *
 	 * @return string
@@ -25,12 +30,21 @@ class WTSA_Fixer_Disable_jQuery_Migrate extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Get name.
+	 *
+	 * @return string
+	 */
+	public function get_name() {
+		return __( 'Disable jQuery Migrate', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Remove jQuery Migrate script (not needed for modern themes/plugins)', 'technical-site-auditor' );
+		return __( 'Stops loading jQuery Migrate on the frontend by removing it from jQuery\'s dependencies. Old themes and plugins that still use jQuery functions removed in jQuery 3 can break; a script that enqueues jquery-migrate itself still gets it. wp-admin is not affected.', 'technical-site-auditor' );
 	}
 
 	/**
@@ -52,30 +66,21 @@ class WTSA_Fixer_Disable_jQuery_Migrate extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * The option that stores this fix's state.
+	 *
+	 * @return string
+	 */
+	public function get_option_name() {
+		return self::OPTION;
+	}
+
+	/**
 	 * Check if can apply.
 	 *
 	 * @return bool
 	 */
 	public function can_apply() {
 		return ! $this->is_active();
-	}
-
-	/**
-	 * Check if jQuery Migrate is already disabled.
-	 *
-	 * @return bool
-	 */
-	public function is_active() {
-		return parent::is_active() || get_option( 'wtsa_jquery_migrate_disabled' );
-	}
-
-	/**
-	 * Get legacy option name.
-	 *
-	 * @return string
-	 */
-	public function get_legacy_option_name() {
-		return 'wtsa_jquery_migrate_disabled';
 	}
 
 	/**
@@ -88,7 +93,7 @@ class WTSA_Fixer_Disable_jQuery_Migrate extends WTSA_Fixer_Base {
 			'option',
 			$this->get_action(),
 			$this->get_description(),
-			array( 'was_enabled' => true ),
+			array( 'option_was_set' => (bool) get_option( self::OPTION ) ),
 			1,
 			true
 		);
@@ -100,11 +105,11 @@ class WTSA_Fixer_Disable_jQuery_Migrate extends WTSA_Fixer_Base {
 			);
 		}
 
-		update_option( 'wtsa_jquery_migrate_disabled', true );
+		update_option( self::OPTION, true );
 
 		return array(
 			'success'   => true,
-			'message'   => __( 'jQuery Migrate disabled. If you notice JavaScript errors, revert this change.', 'technical-site-auditor' ),
+			'message'   => __( 'jQuery Migrate is no longer loaded on the frontend. Check the site with the browser console open; if you see jQuery errors, switch this fix off.', 'technical-site-auditor' ),
 			'backup_id' => $backup_id,
 		);
 	}
@@ -116,7 +121,9 @@ class WTSA_Fixer_Disable_jQuery_Migrate extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function revert( $backup_data ) {
-		delete_option( 'wtsa_jquery_migrate_disabled' );
+		unset( $backup_data );
+
+		delete_option( self::OPTION );
 
 		return array(
 			'success' => true,
@@ -125,21 +132,37 @@ class WTSA_Fixer_Disable_jQuery_Migrate extends WTSA_Fixer_Base {
 	}
 }
 
-// Remove jQuery Migrate when option is set.
+// Runtime. wp_default_scripts normally fires when WP_Scripts is first created
+// (after this file is loaded); wp_enqueue_scripts is the fallback for a site
+// where something created WP_Scripts earlier. No init hook involved.
 add_action( 'wp_default_scripts', 'wtsa_dequeue_jquery_migrate' );
+add_action( 'wp_enqueue_scripts', 'wtsa_dequeue_jquery_migrate_late', PHP_INT_MAX );
 
 /**
- * Remove jQuery Migrate from scripts.
+ * Remove jQuery Migrate from jQuery's dependencies.
  *
  * @param WP_Scripts $scripts Scripts object.
+ * @return void
  */
 function wtsa_dequeue_jquery_migrate( $scripts ) {
-	if ( get_option( 'wtsa_jquery_migrate_disabled' ) && ! is_admin() ) {
-		if ( isset( $scripts->registered['jquery'] ) ) {
-			$scripts->registered['jquery']->deps = array_diff(
-				$scripts->registered['jquery']->deps,
-				array( 'jquery-migrate' )
-			);
-		}
+	if ( is_admin() || ! get_option( 'wtsa_jquery_migrate_disabled' ) ) {
+		return;
+	}
+
+	if ( is_object( $scripts ) && isset( $scripts->registered['jquery'] ) && is_array( $scripts->registered['jquery']->deps ) ) {
+		$scripts->registered['jquery']->deps = array_values(
+			array_diff( $scripts->registered['jquery']->deps, array( 'jquery-migrate' ) )
+		);
+	}
+}
+
+/**
+ * Fallback for the case wp_default_scripts already ran.
+ *
+ * @return void
+ */
+function wtsa_dequeue_jquery_migrate_late() {
+	if ( function_exists( 'wp_scripts' ) ) {
+		wtsa_dequeue_jquery_migrate( wp_scripts() );
 	}
 }

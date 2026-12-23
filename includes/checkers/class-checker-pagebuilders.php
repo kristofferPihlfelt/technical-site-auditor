@@ -2,7 +2,16 @@
 /**
  * Page Builders Checker.
  *
- * Checks for page builder optimization settings.
+ * Checks Elementor and Divi settings that affect front-end performance, and
+ * page builders that are active but not used by any published content.
+ *
+ * Third-party option keys used here (verify when the builders change):
+ * - Elementor: elementor_google_font ('1' default = load, '0' = off),
+ *   elementor_local_google_fonts ('1' = load from this server),
+ *   elementor_font_display ('auto' default, 'swap', ...),
+ *   elementor_css_print_method ('external' default, 'internal').
+ * - Divi: et_pb_static_css_file and the critical CSS switch (et_critical_css
+ *   in Divi 4.10+, et_pb_critical_css in older notes) in the theme options.
  *
  * @package WTSA
  */
@@ -63,33 +72,56 @@ class WTSA_Checker_PageBuilders extends WTSA_Checker_Base {
 	 * @return array
 	 */
 	public function get_issue_definitions() {
+		return $this->build_definitions( defined( 'ELEMENTOR_VERSION' ), defined( 'ET_BUILDER_VERSION' ), $this->is_available() );
+	}
+
+	/**
+	 * Every page-builder definition, whether or not the builder is installed.
+	 *
+	 * For catalogue-level consumers (WTSA_Fix_Registry::validate_mappings(),
+	 * the build catalogue): elementor_optimize and divi_optimize claim slugs
+	 * that get_issue_definitions() only defines on sites with that builder.
+	 *
+	 * @since 3.3.0
+	 *
+	 * @return array
+	 */
+	public function get_all_issue_definitions() {
+		return $this->build_definitions( true, true, true );
+	}
+
+	/**
+	 * Build the definitions for the given builders.
+	 *
+	 * @param bool $elementor Include the Elementor definitions.
+	 * @param bool $divi      Include the Divi definitions.
+	 * @param bool $any       Include the generic page-builder definitions.
+	 * @return array
+	 */
+	private function build_definitions( $elementor, $divi, $any ) {
 		$definitions = array();
 
 		// Elementor-specific definitions (only if Elementor is installed).
-		if ( defined( 'ELEMENTOR_VERSION' ) ) {
-			$definitions['elementor_assets_not_optimized'] = array(
-				'title'       => __( 'Elementor: Asset loading not optimized', 'technical-site-auditor' ),
-				'description' => __( 'Enable improved asset loading in Elementor settings.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Elementor\'s improved asset loading reduces unused CSS/JS by only loading widgets that are actually used on each page. Without this, Elementor loads styles for ALL widgets on every page, adding 200-400KB of unused CSS.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to enable optimized asset loading. Or manually: Go to Elementor → Settings → Experiments and enable "Improved Asset Loading". Clear your cache after enabling. This can reduce CSS size by 50-70%.', 'technical-site-auditor' ),
+		if ( $elementor ) {
+			$definitions['elementor_google_fonts_global'] = array(
+				'title'       => __( 'Elementor: Google Fonts loaded from Google\'s servers', 'technical-site-auditor' ),
+				'description' => __( 'Elementor loads the Google Fonts used in your designs from fonts.googleapis.com, so visitors\' browsers connect to Google on pages that use them, and "Load Google Fonts Locally" is off.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( '1) Go to Elementor → Settings → Performance and switch "Load Google Fonts Locally" on (Elementor 3.12 and later), then regenerate files under Elementor → Tools → "Regenerate CSS & Data" and clear your page cache. Elementor then serves the fonts from your own server. 2) If your Elementor version lacks that option, either update Elementor, or set Elementor → Settings → Advanced → "Google Fonts" to Disable and load the fonts yourself (for example through a font plugin or by uploading them as Custom Fonts). Disabling without a replacement makes texts fall back to system fonts. 3) Check the theme and other plugins too - they can load Google Fonts independently of Elementor.', 'technical-site-auditor' ),
+				'severity'    => 'notice',
+				'fix_type'    => 'guided',
+			);
+			$definitions['elementor_font_display_not_swap'] = array(
+				'title'       => __( 'Elementor: Google Fonts without font-display: swap', 'technical-site-auditor' ),
+				'description' => __( 'Elementor\'s "Google Fonts Load" (font-display) setting is not "Swap", so browsers may hide text until the web font has downloaded.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Go to Elementor → Settings → Advanced and set "Google Fonts Load" to "Swap" (text shows immediately in a fallback font and switches when the font arrives; "Optional" and "Fallback" are also fine). Save, then go to Elementor → Tools → "Regenerate CSS & Data" and clear your page cache.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'auto',
 				'fixer'       => 'elementor_optimize',
 			);
-			$definitions['elementor_google_fonts_global']  = array(
-				'title'       => __( 'Elementor: Google Fonts loaded globally', 'technical-site-auditor' ),
-				'description' => __( 'Google Fonts are loaded on all pages, even non-Elementor pages.', 'technical-site-auditor' ),
-				'why_matters' => __( 'When Elementor loads Google Fonts globally, even non-Elementor pages (like blog posts using classic editor) download font files they don\'t need. This wastes bandwidth and slows down pages that don\'t use those fonts.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to change Google Fonts loading. Or go to Elementor → Settings → General → Google Fonts and choose "Load only where used" or "Disable" (if using plugin like OMGF to self-host fonts). Self-hosting fonts is fastest.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'elementor_optimize',
-			);
-			$definitions['elementor_fa_global']            = array(
-				'title'       => __( 'Elementor: Font Awesome loaded globally', 'technical-site-auditor' ),
-				'description' => __( 'Font Awesome is loaded on all pages.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Font Awesome adds 100-300KB of icon fonts/CSS to every page, even if no icons are used. Loading it globally when only a few pages use icons wastes significant bandwidth. Most pages use 0-5 icons but load thousands.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to disable global Font Awesome loading. Or go to Elementor → Settings → Advanced → Load Font Awesome 4 Support and disable it. If you use FA icons, Elementor will still load them where needed. Consider using SVG icons instead.', 'technical-site-auditor' ),
+			$definitions['elementor_css_print_inline'] = array(
+				'title'       => __( 'Elementor: CSS printed inline', 'technical-site-auditor' ),
+				'description' => __( 'Elementor\'s "CSS Print Method" is set to "Internal Embedding", so each page carries its Elementor CSS inline instead of in cacheable files.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Go to Elementor → Settings → Performance (Advanced in older versions) and set "CSS Print Method" to "External File", which is Elementor\'s default. Save, regenerate files under Elementor → Tools → "Regenerate CSS & Data" and clear your page cache. Keep "Internal Embedding" only if your host does not allow Elementor to write files to wp-content/uploads/elementor/css/.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'auto',
 				'fixer'       => 'elementor_optimize',
@@ -97,43 +129,31 @@ class WTSA_Checker_PageBuilders extends WTSA_Checker_Base {
 		}
 
 		// Divi-specific definitions (only if Divi is installed).
-		if ( defined( 'ET_BUILDER_VERSION' ) ) {
+		if ( $divi ) {
 			$definitions['divi_static_css_disabled']   = array(
-				'title'       => __( 'Divi: Static CSS disabled', 'technical-site-auditor' ),
-				'description' => __( 'Enable static CSS generation for better performance.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Without static CSS, Divi generates styles dynamically on each page load via PHP. This increases server CPU usage and Time to First Byte (TTFB). Static CSS files are generated once, cached by browsers, and served instantly.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to enable static CSS. Or go to Divi → Theme Options → Builder → Advanced → Static CSS File Generation and turn it ON. Clear your cache. CSS files are now stored in wp-content/et-cache/ for fast loading.', 'technical-site-auditor' ),
+				'title'       => __( 'Divi: Static CSS file generation disabled', 'technical-site-auditor' ),
+				'description' => __( 'Divi builds its page CSS on every request instead of writing it to cached static files.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Go to Divi → Theme Options → Builder → Advanced and switch "Static CSS File Generation" on. Save, then click "Clear" next to it (or Divi → Theme Options → Builder → Advanced → Static CSS File Generation → Clear) and clear your page cache. The files are written to wp-content/et-cache/, which must be writable.', 'technical-site-auditor' ),
 				'severity'    => 'warning',
 				'fix_type'    => 'auto',
 				'fixer'       => 'divi_optimize',
 			);
 			$definitions['divi_critical_css_disabled'] = array(
 				'title'       => __( 'Divi: Critical CSS disabled', 'technical-site-auditor' ),
-				'description' => __( 'Enable critical CSS for faster initial render.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Critical CSS inlines above-the-fold styles in HTML, allowing content to render before external CSS loads. Without it, users see blank pages while Divi\'s large CSS files download. This directly impacts Largest Contentful Paint (LCP).', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to enable critical CSS. Or go to Divi → Theme Options → Builder → Advanced → Critical CSS and turn it ON. Divi will extract critical CSS for each page. Ensure Static CSS is also enabled for best results.', 'technical-site-auditor' ),
+				'description' => __( 'Divi\'s Critical CSS feature is off, so the full Divi stylesheet must download before the page is drawn.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Go to Divi → Theme Options → General → Performance and switch "Critical CSS" on (available since Divi 4.10). Save, clear Divi\'s static CSS (Builder → Advanced → Static CSS File Generation → Clear) and your page cache, then check a few pages for layout shifts. If a caching or optimization plugin generates critical CSS too, keep only one of them.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'divi_optimize',
+				'fix_type'    => 'guided',
 			);
 		}
 
 		// Generic page builder definitions (apply if any builder is installed).
-		if ( $this->is_available() ) {
-			$definitions['pagebuilder_not_used']  = array(
-				'title'       => __( 'Page builder installed but not used', 'technical-site-auditor' ),
-				'description' => __( 'Page builder is active but no content uses it.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Page builders add significant overhead: 200-500KB of CSS/JS, database queries, and admin complexity. If no content uses the builder, you\'re paying this performance cost for nothing. It\'s like paying rent for an empty apartment.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'If you plan to use the builder, no action needed. If not using it, deactivate the plugin to eliminate overhead. Note: Check that no pages are using it first - sometimes builder markup exists but isn\'t obvious. Check post meta for _elementor_edit_mode or similar.', 'technical-site-auditor' ),
-				'severity'    => 'warning',
-				'fix_type'    => 'guided',
-			);
-			$definitions['high_dom_complexity'] = array(
-				'title'       => __( 'High DOM complexity detected', 'technical-site-auditor' ),
-				'description' => __( 'Page builder output has very high DOM node count.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Page builders often create deeply nested wrapper divs. Pages with 1500+ DOM nodes slow down JavaScript execution, increase memory usage, and hurt Interaction to Next Paint (INP). Complex DOMs make simple CSS selectors slower.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Simplify page structure: combine sections, remove unnecessary wrappers, use fewer nested containers. Consider Elementor Flexbox containers instead of sections. For complex layouts, sometimes custom code is more efficient than builders. Aim for under 1500 DOM nodes.', 'technical-site-auditor' ),
-				'severity'    => 'warning',
+		if ( $any ) {
+			$definitions['pagebuilder_not_used'] = array(
+				'title'       => __( 'Page builder active but not used', 'technical-site-auditor' ),
+				'description' => __( 'A page builder plugin is active, but no published post, page or template is built with it.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'If you plan to use the builder, leave it. Otherwise: 1) check drafts and private pages too - the check only counts published content; 2) for Elementor, also check Templates → Theme Builder for headers or footers in use; 3) deactivate the builder plugin under Plugins → Installed Plugins and look at a few pages; 4) delete it when nothing changed. When the builder is part of your theme (the Divi or Extra theme), it can only be removed by switching themes, so this is not reported for them.', 'technical-site-auditor' ),
+				'severity'    => 'notice',
 				'fix_type'    => 'guided',
 			);
 		}
@@ -142,7 +162,7 @@ class WTSA_Checker_PageBuilders extends WTSA_Checker_Base {
 	}
 
 	/**
-	 * Run page builder checks.
+	 * Run the settings-based page builder checks.
 	 *
 	 * @param array $context Context object.
 	 * @return array Array of issues.
@@ -150,52 +170,88 @@ class WTSA_Checker_PageBuilders extends WTSA_Checker_Base {
 	public function check( $context ) {
 		$issues = array();
 
-		// Elementor checks.
 		if ( defined( 'ELEMENTOR_VERSION' ) ) {
-			$elementor_issues = $this->check_elementor();
-			$issues           = array_merge( $issues, $elementor_issues );
+			$issues = array_merge( $issues, $this->check_elementor_settings() );
 		}
 
-		// Divi checks.
 		if ( defined( 'ET_BUILDER_VERSION' ) ) {
-			$divi_issues = $this->check_divi();
-			$issues      = array_merge( $issues, $divi_issues );
+			$issues = array_merge( $issues, $this->check_divi() );
 		}
 
-		// Check if page builder is installed but not used.
-		$unused_issues = $this->check_unused_builders();
-		$issues        = array_merge( $issues, $unused_issues );
-
-		return $issues;
+		return array_merge( $issues, $this->check_unused_builders() );
 	}
 
 	/**
-	 * Check Elementor settings.
+	 * Site-wide pass: Elementor Google Fonts, decided from the homepage the
+	 * scanner fetched where possible.
+	 *
+	 * @param array $context Site-wide context.
+	 * @return array Issues found.
+	 */
+	public function check_site_wide( $context ) {
+		if ( ! defined( 'ELEMENTOR_VERSION' ) || ! $this->elementor_loads_google_fonts() ) {
+			return array();
+		}
+
+		if ( get_option( 'elementor_local_google_fonts' ) ) {
+			return array();
+		}
+
+		$html    = ( is_array( $context ) && isset( $context['home_html'] ) ) ? (string) $context['home_html'] : '';
+		$details = array();
+
+		if ( '' !== $html ) {
+			// Elementor enqueues remote Google Fonts with the handle
+			// "google-fonts-N" (id="google-fonts-N-css").
+			if ( ! preg_match( '/<link[^>]+id=["\']google-fonts-\d+-css["\'][^>]+fonts\.googleapis\.com|<link[^>]+fonts\.googleapis\.com[^>]+id=["\']google-fonts-\d+-css["\']/i', $html ) ) {
+				return array();
+			}
+			$details['evidence'] = __( 'Elementor\'s Google Fonts stylesheet (fonts.googleapis.com) is loaded on the homepage.', 'technical-site-auditor' );
+		} else {
+			$details['evidence'] = __( 'Based on Elementor\'s settings; the homepage could not be inspected.', 'technical-site-auditor' );
+		}
+
+		return array( $this->create_issue( 'elementor_google_fonts_global', home_url( '/' ), $details ) );
+	}
+
+	/**
+	 * Whether Elementor's Google Fonts setting allows loading Google Fonts.
+	 *
+	 * The option is unset until the settings page is saved; unset means the
+	 * default, which is to load them.
+	 *
+	 * @return bool
+	 */
+	private function elementor_loads_google_fonts() {
+		$value = get_option( 'elementor_google_font', '1' );
+
+		return ! in_array( (string) $value, array( '0', 'disabled', '' ), true ) || false === $value;
+	}
+
+	/**
+	 * Elementor settings the elementor_optimize fix changes.
 	 *
 	 * @return array Issues found.
 	 */
-	private function check_elementor() {
+	private function check_elementor_settings() {
 		$issues = array();
 
-		// Check improved asset loading experiment.
-		$experiments = get_option( 'elementor_experiment-e_optimized_assets_loading' );
+		if ( $this->elementor_loads_google_fonts() ) {
+			$display = (string) get_option( 'elementor_font_display', 'auto' );
 
-		if ( 'active' !== $experiments ) {
-			$issues[] = $this->create_issue( 'elementor_assets_not_optimized', home_url() );
+			if ( ! in_array( $display, array( 'swap', 'optional', 'fallback' ), true ) ) {
+				$issues[] = $this->create_issue(
+					'elementor_font_display_not_swap',
+					home_url( '/' ),
+					array(
+						'current' => '' === $display ? 'auto' : $display,
+					)
+				);
+			}
 		}
 
-		// Check Google Fonts loading.
-		$google_fonts = get_option( 'elementor_google_font' );
-
-		if ( '0' !== $google_fonts && 'disabled' !== $google_fonts ) {
-			$issues[] = $this->create_issue( 'elementor_google_fonts_global', home_url() );
-		}
-
-		// Check Font Awesome loading.
-		$fa_loading = get_option( 'elementor_load_fa4_shim' );
-
-		if ( '0' !== $fa_loading && 'inactive' !== $fa_loading ) {
-			$issues[] = $this->create_issue( 'elementor_fa_global', home_url() );
+		if ( 'internal' === get_option( 'elementor_css_print_method' ) ) {
+			$issues[] = $this->create_issue( 'elementor_css_print_inline', home_url( '/' ) );
 		}
 
 		return $issues;
@@ -209,74 +265,98 @@ class WTSA_Checker_PageBuilders extends WTSA_Checker_Base {
 	private function check_divi() {
 		$issues = array();
 
-		// Check static CSS.
-		if ( function_exists( 'et_get_option' ) ) {
-			$static_css = et_get_option( 'et_pb_static_css_file', 'on' );
+		if ( ! function_exists( 'et_get_option' ) ) {
+			return $issues;
+		}
 
-			if ( 'on' !== $static_css ) {
-				$issues[] = $this->create_issue( 'divi_static_css_disabled', home_url() );
+		if ( 'on' !== et_get_option( 'et_pb_static_css_file', 'on' ) ) {
+			$issues[] = $this->create_issue( 'divi_static_css_disabled', home_url( '/' ) );
+		}
+
+		// Critical CSS is on by default since Divi 4.10, so an unset option
+		// counts as enabled. Only an explicit 'off' under either known key
+		// is reported (the key is not verified against Divi 5).
+		$critical_off = false;
+		foreach ( array( 'et_critical_css', 'et_pb_critical_css' ) as $key ) {
+			if ( 'off' === et_get_option( $key, 'on' ) ) {
+				$critical_off = true;
+				break;
 			}
+		}
 
-			// Check critical CSS (varies by Divi version).
-			$critical_css = et_get_option( 'et_pb_critical_css', 'off' );
-
-			if ( 'on' !== $critical_css ) {
-				$issues[] = $this->create_issue( 'divi_critical_css_disabled', home_url() );
-			}
+		if ( $critical_off ) {
+			$issues[] = $this->create_issue( 'divi_critical_css_disabled', home_url( '/' ) );
 		}
 
 		return $issues;
 	}
 
 	/**
-	 * Check for unused page builders.
+	 * Check for active page builders no published content uses.
+	 *
+	 * One issue lists every unused builder. Only published content counts;
+	 * revisions, drafts and trashed posts do not.
 	 *
 	 * @return array Issues found.
 	 */
 	private function check_unused_builders() {
-		$issues = array();
 		global $wpdb;
 
-		// Check Elementor.
+		$unused = array();
+
 		if ( defined( 'ELEMENTOR_VERSION' ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$elementor_posts = $wpdb->get_var(
-				"SELECT COUNT(*) FROM {$wpdb->postmeta}
-				WHERE meta_key = '_elementor_edit_mode'
-				AND meta_value = 'builder'"
+			$used = (int) $wpdb->get_var(
+				"SELECT COUNT(*) FROM {$wpdb->posts} p
+				INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_elementor_edit_mode' AND m.meta_value = 'builder'
+				LEFT JOIN {$wpdb->postmeta} t ON t.post_id = p.ID AND t.meta_key = '_elementor_template_type'
+				WHERE p.post_status = 'publish'
+				AND p.post_type <> 'revision'
+				AND ( t.meta_value IS NULL OR t.meta_value <> 'kit' )"
 			);
 
-			if ( 0 === (int) $elementor_posts ) {
-				$issues[] = $this->create_issue(
-					'pagebuilder_not_used',
-					home_url(),
-					array(
-						'builder' => 'Elementor',
-					)
+			if ( 0 === $used ) {
+				$unused[] = array(
+					'label' => 'Elementor',
+					'url'   => admin_url( 'plugins.php?plugin_status=active' ),
 				);
 			}
 		}
 
-		// Check Divi.
-		if ( defined( 'ET_BUILDER_VERSION' ) ) {
+		// Divi as a theme (Divi, Extra) cannot be removed separately; only
+		// the Divi Builder plugin is reported.
+		$template = strtolower( (string) get_template() );
+		if ( defined( 'ET_BUILDER_VERSION' ) && ! in_array( $template, array( 'divi', 'extra' ), true ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$divi_posts = $wpdb->get_var(
-				"SELECT COUNT(*) FROM {$wpdb->postmeta}
-				WHERE meta_key = '_et_pb_use_builder'
-				AND meta_value = 'on'"
+			$used = (int) $wpdb->get_var(
+				"SELECT COUNT(*) FROM {$wpdb->posts} p
+				INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_et_pb_use_builder' AND m.meta_value = 'on'
+				WHERE p.post_status = 'publish'
+				AND p.post_type <> 'revision'"
 			);
 
-			if ( 0 === (int) $divi_posts ) {
-				$issues[] = $this->create_issue(
-					'pagebuilder_not_used',
-					home_url(),
-					array(
-						'builder' => 'Divi',
-					)
+			if ( 0 === $used ) {
+				$unused[] = array(
+					'label' => 'Divi Builder',
+					'url'   => admin_url( 'plugins.php?plugin_status=active' ),
 				);
 			}
 		}
 
-		return $issues;
+		if ( empty( $unused ) ) {
+			return array();
+		}
+
+		return array(
+			$this->create_issue(
+				'pagebuilder_not_used',
+				home_url( '/' ),
+				array(
+					'builder' => implode( ', ', wp_list_pluck( $unused, 'label' ) ),
+					'count'   => count( $unused ),
+					'items'   => $unused,
+				)
+			),
+		);
 	}
 }

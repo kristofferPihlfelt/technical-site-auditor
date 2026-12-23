@@ -69,7 +69,29 @@ class WTSA_Logger {
 
 		$upload_dir     = wp_upload_dir();
 		$this->log_dir  = $upload_dir['basedir'] . '/tsa-logs';
-		$this->log_file = $this->log_dir . '/tsa-debug-' . wp_hash( 'wtsa-log' ) . '.log';
+		$this->log_file = $this->log_dir . '/tsa-debug-' . $this->get_log_suffix() . '.log';
+	}
+
+	/**
+	 * Get the random, unguessable log filename suffix.
+	 *
+	 * Stored in an option so the filename stays stable but cannot be derived
+	 * by an outside visitor (defense in depth for servers - e.g. nginx - that
+	 * ignore the .htaccess protection on the log directory).
+	 *
+	 * @return string Suffix.
+	 */
+	private function get_log_suffix() {
+		$suffix = get_option( 'wtsa_log_suffix', '' );
+
+		if ( is_string( $suffix ) && '' !== $suffix ) {
+			return sanitize_file_name( $suffix );
+		}
+
+		$suffix = strtolower( wp_generate_password( 16, false ) );
+		add_option( 'wtsa_log_suffix', $suffix, '', false );
+
+		return $suffix;
 	}
 
 	/**
@@ -166,20 +188,56 @@ class WTSA_Logger {
 	private function ensure_log_dir() {
 		if ( ! is_dir( $this->log_dir ) ) {
 			wp_mkdir_p( $this->log_dir );
+		}
 
-			// Create .htaccess to block direct access.
-			$htaccess = $this->log_dir . '/.htaccess';
-			if ( ! file_exists( $htaccess ) ) {
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-				file_put_contents( $htaccess, "Deny from all\n" );
-			}
+		if ( ! is_dir( $this->log_dir ) ) {
+			return;
+		}
 
-			// Create index.php for extra security.
-			$index = $this->log_dir . '/index.php';
-			if ( ! file_exists( $index ) ) {
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-				file_put_contents( $index, "<?php\n// Silence is golden.\n" );
-			}
+		// .htaccess with dual syntax (Apache 2.4 mod_authz_core + Apache 2.2).
+		// Existing legacy single-syntax files are upgraded in place.
+		// Note for nginx users: nginx ignores .htaccess - deny this directory
+		// in the server config. As server-side mitigation the log filename
+		// carries a random suffix (stored in the wtsa_log_suffix option) so it
+		// cannot be guessed from outside.
+		$htaccess_content  = "<IfModule mod_authz_core.c>\n";
+		$htaccess_content .= "Require all denied\n";
+		$htaccess_content .= "</IfModule>\n";
+		$htaccess_content .= "<IfModule !mod_authz_core.c>\n";
+		$htaccess_content .= "Order deny,allow\n";
+		$htaccess_content .= "Deny from all\n";
+		$htaccess_content .= "</IfModule>\n";
+
+		$htaccess = $this->log_dir . '/.htaccess';
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_get_contents
+		if ( ! file_exists( $htaccess ) || false === strpos( (string) file_get_contents( $htaccess ), 'mod_authz_core' ) ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			file_put_contents( $htaccess, $htaccess_content );
+		}
+
+		// Create index.php for extra security.
+		$index = $this->log_dir . '/index.php';
+		if ( ! file_exists( $index ) ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			file_put_contents( $index, "<?php\n// Silence is golden.\n" );
+		}
+
+		// web.config for IIS.
+		$web_config = $this->log_dir . '/web.config';
+		if ( ! file_exists( $web_config ) ) {
+			$web_config_content  = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+			$web_config_content .= "<configuration>\n";
+			$web_config_content .= "\t<system.webServer>\n";
+			$web_config_content .= "\t\t<security>\n";
+			$web_config_content .= "\t\t\t<authorization>\n";
+			$web_config_content .= "\t\t\t\t<remove users=\"*\" roles=\"\" verbs=\"\" />\n";
+			$web_config_content .= "\t\t\t\t<deny users=\"*\" />\n";
+			$web_config_content .= "\t\t\t</authorization>\n";
+			$web_config_content .= "\t\t</security>\n";
+			$web_config_content .= "\t</system.webServer>\n";
+			$web_config_content .= "</configuration>\n";
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			file_put_contents( $web_config, $web_config_content );
 		}
 	}
 

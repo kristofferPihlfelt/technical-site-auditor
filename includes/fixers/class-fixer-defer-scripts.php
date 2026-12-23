@@ -2,6 +2,12 @@
 /**
  * Defer Scripts Fixer.
  *
+ * Asks WordPress to load the scripts it prints in the page head with the
+ * "defer" loading strategy (WordPress 6.3+ script strategy API). WordPress
+ * itself then decides per script whether deferring is safe: a script that has
+ * an "after" inline script, or a dependent that must run immediately, stays
+ * blocking. The script tags are never rewritten with a regex.
+ *
  * @package WTSA
  */
 
@@ -16,15 +22,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WTSA_Fixer_Defer_Scripts extends WTSA_Fixer_Base {
 
 	/**
-	 * Scripts that should not be deferred.
-	 *
-	 * @var array
+	 * On/off option.
 	 */
-	private $exclude = array(
-		'jquery',
-		'jquery-core',
-		'jquery-migrate',
-	);
+	const OPTION = 'wtsa_defer_scripts';
 
 	/**
 	 * Get action slug.
@@ -36,12 +36,21 @@ class WTSA_Fixer_Defer_Scripts extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Get name.
+	 *
+	 * @return string
+	 */
+	public function get_name() {
+		return __( 'Defer Render-Blocking JavaScript', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Add defer attribute to render-blocking JavaScript', 'technical-site-auditor' );
+		return __( 'Sets WordPress\'s "defer" loading strategy on the scripts enqueued in the page head. WordPress keeps a script blocking where an inline script or a dependent script needs it immediately. jQuery, jQuery Migrate, captcha and payment scripts and the handles in your exclusion list are never deferred. Scripts printed directly by a theme or plugin (not enqueued) are not touched. Test menus, forms, sliders, the cart and the checkout afterwards.', 'technical-site-auditor' );
 	}
 
 	/**
@@ -63,49 +72,43 @@ class WTSA_Fixer_Defer_Scripts extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * The option that stores this fix's state.
+	 *
+	 * @return string
+	 */
+	public function get_option_name() {
+		return self::OPTION;
+	}
+
+	/**
+	 * Whether this WordPress version has the script strategy API (6.3+).
+	 *
+	 * @return bool
+	 */
+	private function is_supported() {
+		return version_compare( get_bloginfo( 'version' ), '6.3', '>=' );
+	}
+
+	/**
 	 * Check if can apply.
 	 *
 	 * @return bool
 	 */
 	public function can_apply() {
-		return ! $this->is_active();
+		return $this->is_supported() && ! $this->is_active();
 	}
 
 	/**
-	 * Check if scripts are already being deferred.
-	 *
-	 * @return bool
-	 */
-	public function is_active() {
-		return parent::is_active() || get_option( 'wtsa_defer_scripts' );
-	}
-
-	/**
-	 * Get legacy option name.
+	 * Why can_apply() is false.
 	 *
 	 * @return string
 	 */
-	public function get_legacy_option_name() {
-		return 'wtsa_defer_scripts';
-	}
-
-	/**
-	 * Get status info with specific reason.
-	 *
-	 * @return array
-	 */
-	public function get_status_info() {
-		if ( $this->is_active() ) {
-			return array(
-				'can_apply' => false,
-				'reason'    => __( 'Already active - scripts are already being deferred', 'technical-site-auditor' ),
-			);
+	protected function get_cannot_apply_reason() {
+		if ( ! $this->is_supported() ) {
+			return __( 'This fix uses the script loading strategy API of WordPress 6.3 and later. Update WordPress first.', 'technical-site-auditor' );
 		}
 
-		return array(
-			'can_apply' => true,
-			'reason'    => __( 'Ready to apply', 'technical-site-auditor' ),
-		);
+		return '';
 	}
 
 	/**
@@ -114,11 +117,18 @@ class WTSA_Fixer_Defer_Scripts extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function apply() {
+		if ( ! $this->is_supported() ) {
+			return array(
+				'success' => false,
+				'message' => $this->get_cannot_apply_reason(),
+			);
+		}
+
 		$backup_id = $this->backup->create_backup(
 			'option',
 			$this->get_action(),
 			$this->get_description(),
-			array( 'was_blocking' => true ),
+			array( 'option_was_set' => (bool) get_option( self::OPTION ) ),
 			1,
 			true
 		);
@@ -130,11 +140,12 @@ class WTSA_Fixer_Defer_Scripts extends WTSA_Fixer_Base {
 			);
 		}
 
-		update_option( 'wtsa_defer_scripts', true );
+		update_option( self::OPTION, true );
 
 		return array(
 			'success'   => true,
-			'message'   => __( 'Defer attribute added to scripts. If you notice JavaScript issues, revert this change.', 'technical-site-auditor' ),
+			'message'   => __( 'Enqueued head scripts now use WordPress\'s "defer" loading strategy where WordPress considers it safe. Check the site with the browser console open; if something breaks, add the script\'s handle to the exclusion list or switch this fix off.', 'technical-site-auditor' ),
+			'warning'   => __( 'Inline scripts that a theme or plugin prints by hand (not through WordPress) and that call a deferred library immediately will fail. Clear your page cache and test the pages that use JavaScript features.', 'technical-site-auditor' ),
 			'backup_id' => $backup_id,
 		);
 	}
@@ -146,58 +157,111 @@ class WTSA_Fixer_Defer_Scripts extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function revert( $backup_data ) {
-		delete_option( 'wtsa_defer_scripts' );
+		unset( $backup_data );
+
+		delete_option( self::OPTION );
 
 		return array(
 			'success' => true,
-			'message' => __( 'Script defer removed.', 'technical-site-auditor' ),
+			'message' => __( 'Scripts load with their original strategy again. Clear your page cache so visitors get the change.', 'technical-site-auditor' ),
 		);
 	}
 }
 
-// Add defer attribute when option is set.
-add_filter( 'script_loader_tag', 'wtsa_add_defer_attribute', 10, 2 );
+// Runtime. wp_enqueue_scripts at a late priority catches the normal
+// enqueues; wp_print_scripts (fired right before the head scripts are
+// printed) catches scripts enqueued later. Both are idempotent. No init hook.
+add_action( 'wp_enqueue_scripts', 'wtsa_defer_head_scripts', PHP_INT_MAX );
+add_action( 'wp_print_scripts', 'wtsa_defer_head_scripts', PHP_INT_MAX );
 
 /**
- * Add defer attribute to script tags.
+ * Handles the defer fix never touches.
  *
- * @param string $tag    Script tag.
- * @param string $handle Script handle.
- * @return string
+ * @return string[]
  */
-function wtsa_add_defer_attribute( $tag, $handle ) {
-	if ( ! get_option( 'wtsa_defer_scripts' ) ) {
-		return $tag;
-	}
+function wtsa_defer_scripts_excluded_handles() {
+	$exclude = array( 'jquery', 'jquery-core', 'jquery-migrate' );
 
-	// Don't defer in admin.
-	if ( is_admin() ) {
-		return $tag;
-	}
+	// User-configurable exclusion list (comma-separated handles).
+	$user_exclude = get_option( 'wtsa_defer_scripts_exclude', '' );
 
-	// Excluded scripts.
-	$exclude = array(
-		'jquery',
-		'jquery-core',
-		'jquery-migrate',
-	);
+	if ( is_string( $user_exclude ) && '' !== trim( $user_exclude ) ) {
+		$exclude = array_merge( $exclude, array_filter( array_map( 'trim', explode( ',', $user_exclude ) ) ) );
+	}
 
 	/**
 	 * Filter excluded scripts from defer.
 	 *
-	 * @param array $exclude Excluded handles.
+	 * @param string[] $exclude Excluded handles.
 	 */
 	$exclude = apply_filters( 'wtsa_defer_scripts_exclude', $exclude );
 
-	if ( in_array( $handle, $exclude, true ) ) {
-		return $tag;
+	return is_array( $exclude ) ? $exclude : array();
+}
+
+/**
+ * Set the "defer" strategy on enqueued head scripts.
+ *
+ * @return void
+ */
+function wtsa_defer_head_scripts() {
+	if ( is_admin() || ! get_option( 'wtsa_defer_scripts' ) || ! function_exists( 'wp_scripts' ) || ! function_exists( 'wp_script_add_data' ) ) {
+		return;
 	}
 
-	// Don't add defer if already present or if async is present.
-	if ( strpos( $tag, ' defer' ) !== false || strpos( $tag, ' async' ) !== false ) {
-		return $tag;
+	$scripts = wp_scripts();
+
+	if ( ! is_object( $scripts ) || empty( $scripts->queue ) || ! is_array( $scripts->registered ) ) {
+		return;
 	}
 
-	// Add defer attribute.
-	return str_replace( ' src=', ' defer src=', $tag );
+	$exclude = wtsa_defer_scripts_excluded_handles();
+	$seen    = array();
+	$stack   = array_values( (array) $scripts->queue );
+
+	// The queue plus every dependency: a dependency is printed in the head
+	// too when its dependent is.
+	while ( ! empty( $stack ) ) {
+		$handle = array_pop( $stack );
+
+		if ( ! is_string( $handle ) || isset( $seen[ $handle ] ) || ! isset( $scripts->registered[ $handle ] ) ) {
+			continue;
+		}
+
+		$seen[ $handle ] = true;
+		$script          = $scripts->registered[ $handle ];
+
+		if ( ! empty( $script->deps ) && is_array( $script->deps ) ) {
+			foreach ( $script->deps as $dep ) {
+				$stack[] = $dep;
+			}
+		}
+
+		// Aliases (no src) have nothing to defer.
+		if ( empty( $script->src ) || ! is_string( $script->src ) ) {
+			continue;
+		}
+
+		if ( in_array( $handle, $exclude, true ) ) {
+			continue;
+		}
+
+		// Footer scripts do not block rendering.
+		if ( (int) $scripts->get_data( $handle, 'group' ) > 0 ) {
+			continue;
+		}
+
+		// A strategy chosen by the script's author wins.
+		if ( $scripts->get_data( $handle, 'strategy' ) ) {
+			continue;
+		}
+
+		// Captcha and payment scripts break easily when delayed.
+		$src = strtolower( $script->src );
+		if ( false !== strpos( $src, 'recaptcha' ) || false !== strpos( $src, 'hcaptcha' ) || false !== strpos( $src, 'turnstile' ) || false !== strpos( $src, 'stripe' ) ) {
+			continue;
+		}
+
+		wp_script_add_data( $handle, 'strategy', 'defer' );
+	}
 }

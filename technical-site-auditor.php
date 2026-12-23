@@ -3,7 +3,7 @@
  * Plugin Name: Technical Site Auditor
  * Plugin URI:        https://pihlfelt.se/plugins/wp-technical-site-auditor
  * Description:       A comprehensive technical audit and optimization tool for WordPress. Identifies SEO issues, performance bottlenecks, database problems, and security risks.
- * Version: 3.0.2
+ * Version: 3.4.0
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            Kristoffer Pihlfelt
@@ -13,7 +13,7 @@
  * Text Domain:       technical-site-auditor
  * Domain Path:       /languages
  *
- * Build: free (2026-04-27 10:06:13)
+ * Build: free (2026-12-10 13:46:39)
 
  * @package WTSA
  */
@@ -28,7 +28,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  *
  * @var string
  */
-define( 'WTSA_VERSION', '3.0.2' );
+define( 'WTSA_VERSION', '3.4.0' );
 
 /**
  * Plugin file path.
@@ -61,9 +61,15 @@ define( 'WTSA_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
 /**
  * Database schema version.
  *
+ * 5 (3.3): wtsa_issues.fix_active - the issue is still detected although a
+ * fix that claims it is active ("Fix active, still detected").
+ * 6 (3.3): {prefix}wtsa_issue_history - first/last seen per URL + issue type.
+ * 7 (3.4): {prefix}wtsa_404_log - 404 answers given to real visits
+ * (WTSA_404_Monitor).
+ *
  * @var string
  */
-define( 'WTSA_DB_VERSION', '3' );
+define( 'WTSA_DB_VERSION', '7' );
 
 // Load helper functions.
 require_once WTSA_PLUGIN_DIR . 'includes/functions.php';
@@ -102,55 +108,28 @@ function wtsa_activate() {
 	}
 
 	if ( false === get_option( 'wtsa_thresholds' ) ) {
-		update_option(
-			'wtsa_thresholds',
-			array(
-				'min_content_words'      => 300,
-				'min_title_length'       => 30,
-				'max_title_length'       => 60,
-				'min_meta_desc_length'   => 120,
-				'max_meta_desc_length'   => 160,
-				'max_alt_length'         => 125,
-				'max_image_size_kb'      => 200,
-				'max_redirect_chain'     => 2,
-				'max_url_length'         => 75,
-				'max_url_depth'          => 4,
-				'max_css_files'          => 10,
-				'max_js_files'           => 15,
-				'max_dom_nodes'          => 1500,
-				'max_inline_css_kb'      => 100,
-				'max_font_families'      => 3,
-				'max_autoload_mb'        => 1,
-				'max_revisions_per_post' => 5,
-				'max_transient_age_days' => 7,
-				'spam_threshold'         => 100,
-				'trash_threshold'        => 50,
-				'external_link_timeout'  => 5,
-			)
-		);
+		update_option( 'wtsa_thresholds', WTSA_Core::default_thresholds() );
+	} else {
+		// Reactivation: fill in keys added since the thresholds were first stored.
+		$stored = get_option( 'wtsa_thresholds' );
+		if ( is_array( $stored ) ) {
+			update_option( 'wtsa_thresholds', $stored + WTSA_Core::default_thresholds() );
+		}
 	}
 
-	if ( false === get_option( 'wtsa_active_checkers' ) ) {
-		update_option(
-			'wtsa_active_checkers',
-			array(
-				'content'      => true,
-				'meta'         => true,
-				'robots'       => true,
-				'links'        => true,
-				'images'       => true,
-				'redirects'    => true,
-				'schema'       => true,
-				'security'     => true,
-				'database'     => true,
-				'performance'  => true,
-				'server'       => true,
-				'assets'       => true,
-				'urls'         => true,
-				'pagebuilders' => true,
-				'woocommerce'  => true,
-			)
-		);
+	$default_checkers = WTSA_Core::default_checkers();
+
+	$active_checkers = get_option( 'wtsa_active_checkers' );
+
+	if ( false === $active_checkers ) {
+		update_option( 'wtsa_active_checkers', $default_checkers );
+	} elseif ( is_array( $active_checkers ) ) {
+		// Enable newly added checkers on upgrade without overriding the
+		// user's existing enable/disable choices.
+		$merged = $active_checkers + $default_checkers;
+		if ( $merged !== $active_checkers ) {
+			update_option( 'wtsa_active_checkers', $merged );
+		}
 	}
 
 	if ( false === get_option( 'wtsa_modules' ) ) {
@@ -196,8 +175,16 @@ register_activation_hook( __FILE__, 'wtsa_activate' );
 function wtsa_deactivate() {
 	// Clear scheduled events.
 	wp_clear_scheduled_hook( 'wtsa_scheduled_scan' );
+	// Scheduled with the scan ID as argument: every occurrence, any argument.
+	wp_unschedule_hook( 'wtsa_scheduled_scan_continue' );
+	wp_clear_scheduled_hook( 'wtsa_scheduled_maintenance' );
 	wp_clear_scheduled_hook( 'wtsa_cleanup_expired_backups' );
 	wp_clear_scheduled_hook( 'wtsa_cleanup_logs' );
+
+	// Drop the frontend runtime cache. Fix options can change while the
+	// plugin is inactive (an uninstall of another plugin, a database restore),
+	// so it is rebuilt from scratch on the next activation.
+	delete_option( 'wtsa_active_runtime_fixes' );
 
 	// Clear rewrite rules.
 	flush_rewrite_rules();

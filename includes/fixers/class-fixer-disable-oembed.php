@@ -1,8 +1,19 @@
 <?php
 /**
- * Disable oEmbed Fixer.
+ * Disable oEmbed Discovery Fixer.
  *
- * Disables WordPress oEmbed discovery and embedding features.
+ * Stops OTHER sites from embedding this site's posts as rich WordPress
+ * embeds: removes the oEmbed discovery <link> tags from the head and the
+ * /embed/ endpoint that serves the embeddable version of each post.
+ *
+ * Deliberately NOT touched:
+ * - the REST routes oembed/1.0/embed and oembed/1.0/proxy. The block
+ *   editor's Embed block fetches previews through /proxy; removing the routes
+ *   broke every new YouTube, Vimeo, X or Spotify embed in the editor.
+ * - the wp-embed host script. WordPress only loads it on pages that embed a
+ *   post from another WordPress site, and those embeds need it to display.
+ * - embedding content from other sites (YouTube, Vimeo, ...), which keeps
+ *   working exactly as before.
  *
  * @package WTSA
  */
@@ -18,6 +29,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WTSA_Fixer_Disable_oEmbed extends WTSA_Fixer_Base {
 
 	/**
+	 * On/off option.
+	 */
+	const OPTION = 'wtsa_disable_oembed';
+
+	/**
 	 * Get action slug.
 	 *
 	 * @return string
@@ -27,12 +43,21 @@ class WTSA_Fixer_Disable_oEmbed extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Get name.
+	 *
+	 * @return string
+	 */
+	public function get_name() {
+		return __( 'Disable oEmbed Discovery', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Disable oEmbed discovery (prevents others from embedding your content)', 'technical-site-auditor' );
+		return __( 'Removes the oEmbed discovery links from the page head and the /embed/ version of your posts, so other sites can no longer show your posts as rich WordPress embeds (a plain link still works). Embedding YouTube, Vimeo and other services in your own content, and the block editor\'s Embed block, keep working. Embedding one of your own posts in another of your posts stops working.', 'technical-site-auditor' );
 	}
 
 	/**
@@ -50,7 +75,16 @@ class WTSA_Fixer_Disable_oEmbed extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function get_related_issues() {
-		return array( 'oembed_enabled', 'unnecessary_scripts' );
+		return array( 'oembed_enabled' );
+	}
+
+	/**
+	 * The option that stores this fix's state.
+	 *
+	 * @return string
+	 */
+	public function get_option_name() {
+		return self::OPTION;
 	}
 
 	/**
@@ -63,24 +97,6 @@ class WTSA_Fixer_Disable_oEmbed extends WTSA_Fixer_Base {
 	}
 
 	/**
-	 * Check if oEmbed is already disabled.
-	 *
-	 * @return bool
-	 */
-	public function is_active() {
-		return parent::is_active() || get_option( 'wtsa_disable_oembed' );
-	}
-
-	/**
-	 * Get legacy option name.
-	 *
-	 * @return string
-	 */
-	public function get_legacy_option_name() {
-		return 'wtsa_disable_oembed';
-	}
-
-	/**
 	 * Apply the fix.
 	 *
 	 * @return array
@@ -90,7 +106,7 @@ class WTSA_Fixer_Disable_oEmbed extends WTSA_Fixer_Base {
 			'option',
 			$this->get_action(),
 			$this->get_description(),
-			array( 'oembed_enabled' => true ),
+			array( 'option_was_set' => (bool) get_option( self::OPTION ) ),
 			1,
 			true
 		);
@@ -102,11 +118,15 @@ class WTSA_Fixer_Disable_oEmbed extends WTSA_Fixer_Base {
 			);
 		}
 
-		update_option( 'wtsa_disable_oembed', true );
+		update_option( self::OPTION, true );
+
+		// Rebuild the rewrite rules without the /embed/ endpoint (the
+		// rewrite_rules_array filter below reads the option just written).
+		flush_rewrite_rules( false );
 
 		return array(
 			'success'   => true,
-			'message'   => __( 'oEmbed discovery disabled. Other sites can no longer auto-embed your posts. You can still embed content from other sites.', 'technical-site-auditor' ),
+			'message'   => __( 'oEmbed discovery links and the /embed/ endpoint removed. Other sites now show your posts as plain links instead of rich embeds. Embeds from YouTube, Vimeo and other services in your own content are not affected. Clear your page cache so visitors get the change.', 'technical-site-auditor' ),
 			'backup_id' => $backup_id,
 		);
 	}
@@ -118,53 +138,84 @@ class WTSA_Fixer_Disable_oEmbed extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function revert( $backup_data ) {
-		delete_option( 'wtsa_disable_oembed' );
+		unset( $backup_data );
+
+		delete_option( self::OPTION );
+		flush_rewrite_rules( false );
 
 		return array(
 			'success' => true,
-			'message' => __( 'oEmbed discovery re-enabled.', 'technical-site-auditor' ),
+			'message' => __( 'oEmbed discovery links and the /embed/ endpoint restored.', 'technical-site-auditor' ),
 		);
 	}
 }
 
 /**
- * Disable oEmbed when option is set.
+ * Remove the discovery links when the option is set.
+ *
+ * @return void
  */
 function wtsa_disable_oembed_init() {
 	if ( ! get_option( 'wtsa_disable_oembed' ) ) {
 		return;
 	}
 
-	// Remove oEmbed discovery links from head.
+	// WordPress hooks the discovery links at priority 4 (and, for
+	// back-compat, at the default priority until the first run).
+	remove_action( 'wp_head', 'wp_oembed_add_discovery_links', 4 );
 	remove_action( 'wp_head', 'wp_oembed_add_discovery_links' );
-
-	// Remove oEmbed-specific JavaScript from the front-end.
-	remove_action( 'wp_head', 'wp_oembed_add_host_js' );
-
-	// Remove the REST API oEmbed route.
-	remove_action( 'rest_api_init', 'wp_oembed_register_route' );
-
-	// Disable oEmbed auto-discovery.
-	add_filter( 'embed_oembed_discover', '__return_false' );
-
-	// Remove oEmbed response headers.
-	remove_filter( 'oembed_response_data', 'get_oembed_response_data_rich', 10 );
-
-	// Remove oEmbed link rel.
-	remove_action( 'wp_head', 'wp_oembed_add_discovery_links', 10 );
-
-	// Disable XML-RPC oEmbed methods.
-	add_filter( 'xmlrpc_methods', 'wtsa_disable_xmlrpc_oembed' );
 }
-add_action( 'init', 'wtsa_disable_oembed_init', 9999 );
+
+// This file is required from wtsa_init() on 'init' priority 5; WP_Hook never
+// returns to a priority it has passed, so run directly when init is under way.
+if ( did_action( 'init' ) ) {
+	wtsa_disable_oembed_init();
+} else {
+	add_action( 'init', 'wtsa_disable_oembed_init', 10 );
+}
+
+// The /embed/ rewrite rules. Applies whenever the rules are (re)built, which
+// apply() and revert() trigger themselves.
+add_filter( 'rewrite_rules_array', 'wtsa_disable_oembed_rewrites' );
+
+// The ?embed=true query form (plain permalinks, or a direct query string).
+add_action( 'template_redirect', 'wtsa_disable_oembed_embed_requests', 1 );
 
 /**
- * Remove XML-RPC oEmbed methods.
+ * Drop every rewrite rule that maps to an embed request.
  *
- * @param array $methods XML-RPC methods.
+ * @param array $rules Rewrite rules.
  * @return array
  */
-function wtsa_disable_xmlrpc_oembed( $methods ) {
-	unset( $methods['wp.oembed'] );
-	return $methods;
+function wtsa_disable_oembed_rewrites( $rules ) {
+	if ( ! is_array( $rules ) || ! get_option( 'wtsa_disable_oembed' ) ) {
+		return $rules;
+	}
+
+	foreach ( $rules as $regex => $rewrite ) {
+		if ( is_string( $rewrite ) && false !== strpos( $rewrite, 'embed=true' ) ) {
+			unset( $rules[ $regex ] );
+		}
+	}
+
+	return $rules;
+}
+
+/**
+ * Answer embed requests with a 404.
+ *
+ * @return void
+ */
+function wtsa_disable_oembed_embed_requests() {
+	if ( ! get_option( 'wtsa_disable_oembed' ) || ! function_exists( 'is_embed' ) || ! is_embed() ) {
+		return;
+	}
+
+	global $wp_query;
+
+	if ( is_object( $wp_query ) && method_exists( $wp_query, 'set_404' ) ) {
+		$wp_query->set_404();
+		status_header( 404 );
+		nocache_headers();
+	}
 }

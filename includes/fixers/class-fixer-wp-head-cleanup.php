@@ -2,7 +2,16 @@
 /**
  * WordPress Head Cleanup Fixers.
  *
- * Removes unnecessary items from wp_head output.
+ * Three independent toggles that remove discovery links from the page head:
+ * feed links, the RSD link and the shortlink. Each has its own option.
+ *
+ * 3.3 removed two toggles from this file:
+ * - conditional_block_css: WordPress 6.9+ loads block styles on demand in
+ *   classic themes as well, so it was redundant and broke block widgets;
+ * - disable_dashicons_frontend: core never loads Dashicons for visitors, so
+ *   the issue only appears when a theme or plugin enqueues them on purpose,
+ *   and deregistering the style dropped every stylesheet that depends on it.
+ *   The dashicons_frontend issue is a guided notice now.
  *
  * @package WTSA
  */
@@ -13,28 +22,38 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * WTSA_Fixer_Disable_Dashicons_Frontend class.
- *
- * Removes Dashicons CSS for non-logged-in users.
+ * Shared behaviour of the head-cleanup toggles.
  */
-class WTSA_Fixer_Disable_Dashicons_Frontend extends WTSA_Fixer_Base {
+abstract class WTSA_Fixer_Head_Link_Toggle extends WTSA_Fixer_Base {
 
 	/**
-	 * Get action slug.
+	 * The option that switches the runtime hook on.
 	 *
 	 * @return string
 	 */
-	public function get_action() {
-		return 'disable_dashicons_frontend';
-	}
+	abstract protected function option();
 
 	/**
-	 * Get description.
+	 * Apply message.
 	 *
 	 * @return string
 	 */
-	public function get_description() {
-		return __( 'Disable Dashicons CSS for non-logged-in users (~46KB saved)', 'technical-site-auditor' );
+	abstract protected function applied_message();
+
+	/**
+	 * Revert message.
+	 *
+	 * @return string
+	 */
+	abstract protected function reverted_message();
+
+	/**
+	 * The option that stores this fix's state.
+	 *
+	 * @return string
+	 */
+	public function get_option_name() {
+		return $this->option();
 	}
 
 	/**
@@ -44,24 +63,6 @@ class WTSA_Fixer_Disable_Dashicons_Frontend extends WTSA_Fixer_Base {
 	 */
 	public function get_category() {
 		return 'performance';
-	}
-
-	/**
-	 * Get related issues.
-	 *
-	 * @return array
-	 */
-	public function get_related_issues() {
-		return array( 'dashicons_frontend' );
-	}
-
-	/**
-	 * Check if already active.
-	 *
-	 * @return bool
-	 */
-	public function is_active() {
-		return (bool) get_option( 'wtsa_disable_dashicons_frontend' );
 	}
 
 	/**
@@ -74,24 +75,6 @@ class WTSA_Fixer_Disable_Dashicons_Frontend extends WTSA_Fixer_Base {
 	}
 
 	/**
-	 * Get status info.
-	 *
-	 * @return array
-	 */
-	public function get_status_info() {
-		if ( $this->is_active() ) {
-			return array(
-				'can_apply' => false,
-				'reason'    => __( 'Already active - Dashicons disabled for guests', 'technical-site-auditor' ),
-			);
-		}
-		return array(
-			'can_apply' => true,
-			'reason'    => __( 'Ready to apply', 'technical-site-auditor' ),
-		);
-	}
-
-	/**
 	 * Apply the fix.
 	 *
 	 * @return array
@@ -101,7 +84,7 @@ class WTSA_Fixer_Disable_Dashicons_Frontend extends WTSA_Fixer_Base {
 			'option',
 			$this->get_action(),
 			$this->get_description(),
-			array( 'dashicons_enabled' => true ),
+			array( 'option_was_set' => (bool) get_option( $this->option() ) ),
 			1,
 			true
 		);
@@ -113,11 +96,11 @@ class WTSA_Fixer_Disable_Dashicons_Frontend extends WTSA_Fixer_Base {
 			);
 		}
 
-		update_option( 'wtsa_disable_dashicons_frontend', true );
+		update_option( $this->option(), true );
 
 		return array(
 			'success'   => true,
-			'message'   => __( 'Dashicons disabled for non-logged-in users. Saves ~46KB per page load.', 'technical-site-auditor' ),
+			'message'   => $this->applied_message(),
 			'backup_id' => $backup_id,
 		);
 	}
@@ -129,21 +112,21 @@ class WTSA_Fixer_Disable_Dashicons_Frontend extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function revert( $backup_data ) {
-		delete_option( 'wtsa_disable_dashicons_frontend' );
+		unset( $backup_data );
+
+		delete_option( $this->option() );
 
 		return array(
 			'success' => true,
-			'message' => __( 'Dashicons re-enabled for all users.', 'technical-site-auditor' ),
+			'message' => $this->reverted_message(),
 		);
 	}
 }
 
 /**
  * WTSA_Fixer_Disable_Feed_Links class.
- *
- * Removes RSS feed links from wp_head.
  */
-class WTSA_Fixer_Disable_Feed_Links extends WTSA_Fixer_Base {
+class WTSA_Fixer_Disable_Feed_Links extends WTSA_Fixer_Head_Link_Toggle {
 
 	/**
 	 * Get action slug.
@@ -155,21 +138,21 @@ class WTSA_Fixer_Disable_Feed_Links extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Get name.
+	 *
+	 * @return string
+	 */
+	public function get_name() {
+		return __( 'Remove Feed Links', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Remove RSS feed auto-discovery links from header', 'technical-site-auditor' );
-	}
-
-	/**
-	 * Get category.
-	 *
-	 * @return string
-	 */
-	public function get_category() {
-		return 'performance';
+		return __( 'Removes the RSS/Atom feed discovery links from the page head. The feeds themselves (/feed/) keep working for anyone who has the URL; feed readers and some browsers just stop finding them automatically. Only use this if you do not offer RSS.', 'technical-site-auditor' );
 	}
 
 	/**
@@ -182,94 +165,65 @@ class WTSA_Fixer_Disable_Feed_Links extends WTSA_Fixer_Base {
 	}
 
 	/**
-	 * Check if already active.
+	 * Slug used before 3.2.
 	 *
-	 * @return bool
+	 * @return string[]
 	 */
-	public function is_active() {
-		return (bool) get_option( 'wtsa_disable_feed_links' );
+	public function get_legacy_actions() {
+		return array( 'remove_feed_links' );
 	}
 
 	/**
-	 * Check if can apply.
+	 * Option.
 	 *
-	 * @return bool
+	 * @return string
 	 */
-	public function can_apply() {
-		return ! $this->is_active();
+	protected function option() {
+		return 'wtsa_disable_feed_links';
 	}
 
 	/**
-	 * Get status info.
+	 * Apply message.
 	 *
-	 * @return array
+	 * @return string
 	 */
-	public function get_status_info() {
-		if ( $this->is_active() ) {
-			return array(
-				'can_apply' => false,
-				'reason'    => __( 'Already active - feed links removed', 'technical-site-auditor' ),
-			);
-		}
-		return array(
-			'can_apply' => true,
-			'reason'    => __( 'Ready to apply', 'technical-site-auditor' ),
-		);
+	protected function applied_message() {
+		return __( 'Feed discovery links removed from the page head. Your /feed/ URL still works.', 'technical-site-auditor' );
 	}
 
 	/**
-	 * Apply the fix.
+	 * Prove the fix on the front page (see WTSA_Fixer_Base::verify_effect()).
 	 *
-	 * @return array
+	 * No RSS/Atom discovery link is left in the head.
+	 *
+	 * @since 3.4.0
+	 *
+	 * @return bool|null
 	 */
-	public function apply() {
-		$backup_id = $this->backup->create_backup(
-			'option',
-			$this->get_action(),
-			$this->get_description(),
-			array( 'feed_links_enabled' => true ),
-			1,
-			true
-		);
+	public function verify_effect() {
+		$page = $this->fetch_front();
 
-		if ( ! $backup_id ) {
-			return array(
-				'success' => false,
-				'message' => __( 'Failed to create backup.', 'technical-site-auditor' ),
-			);
+		if ( null === $page || 200 !== $page['status'] || false === stripos( $page['body'], '</head>' ) ) {
+			return null;
 		}
 
-		update_option( 'wtsa_disable_feed_links', true );
-
-		return array(
-			'success'   => true,
-			'message'   => __( 'RSS feed auto-discovery links removed. Your /feed/ URL still works.', 'technical-site-auditor' ),
-			'backup_id' => $backup_id,
-		);
+		return ! preg_match( '/<link[^>]+type=["\']application\/(?:rss|atom)\+xml["\']/i', $page['body'] );
 	}
 
 	/**
-	 * Revert the fix.
+	 * Revert message.
 	 *
-	 * @param array $backup_data Backup data.
-	 * @return array
+	 * @return string
 	 */
-	public function revert( $backup_data ) {
-		delete_option( 'wtsa_disable_feed_links' );
-
-		return array(
-			'success' => true,
-			'message' => __( 'RSS feed auto-discovery links restored.', 'technical-site-auditor' ),
-		);
+	protected function reverted_message() {
+		return __( 'Feed discovery links restored.', 'technical-site-auditor' );
 	}
 }
 
 /**
  * WTSA_Fixer_Disable_RSD_Link class.
- *
- * Removes Really Simple Discovery link from wp_head.
  */
-class WTSA_Fixer_Disable_RSD_Link extends WTSA_Fixer_Base {
+class WTSA_Fixer_Disable_RSD_Link extends WTSA_Fixer_Head_Link_Toggle {
 
 	/**
 	 * Get action slug.
@@ -281,21 +235,21 @@ class WTSA_Fixer_Disable_RSD_Link extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Get name.
+	 *
+	 * @return string
+	 */
+	public function get_name() {
+		return __( 'Remove RSD Link', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Remove RSD (Really Simple Discovery) link from header', 'technical-site-auditor' );
-	}
-
-	/**
-	 * Get category.
-	 *
-	 * @return string
-	 */
-	public function get_category() {
-		return 'performance';
+		return __( 'Removes the RSD (Really Simple Discovery) link, which points remote editing clients at XML-RPC, from the page head. XML-RPC itself is not changed.', 'technical-site-auditor' );
 	}
 
 	/**
@@ -308,220 +262,65 @@ class WTSA_Fixer_Disable_RSD_Link extends WTSA_Fixer_Base {
 	}
 
 	/**
-	 * Check if already active.
+	 * Slug used before 3.2.
 	 *
-	 * @return bool
+	 * @return string[]
 	 */
-	public function is_active() {
-		return (bool) get_option( 'wtsa_disable_rsd_link' );
+	public function get_legacy_actions() {
+		return array( 'remove_rsd_link' );
 	}
 
 	/**
-	 * Check if can apply.
-	 *
-	 * @return bool
-	 */
-	public function can_apply() {
-		return ! $this->is_active();
-	}
-
-	/**
-	 * Get status info.
-	 *
-	 * @return array
-	 */
-	public function get_status_info() {
-		if ( $this->is_active() ) {
-			return array(
-				'can_apply' => false,
-				'reason'    => __( 'Already active - RSD link removed', 'technical-site-auditor' ),
-			);
-		}
-		return array(
-			'can_apply' => true,
-			'reason'    => __( 'Ready to apply', 'technical-site-auditor' ),
-		);
-	}
-
-	/**
-	 * Apply the fix.
-	 *
-	 * @return array
-	 */
-	public function apply() {
-		$backup_id = $this->backup->create_backup(
-			'option',
-			$this->get_action(),
-			$this->get_description(),
-			array( 'rsd_link_enabled' => true ),
-			1,
-			true
-		);
-
-		if ( ! $backup_id ) {
-			return array(
-				'success' => false,
-				'message' => __( 'Failed to create backup.', 'technical-site-auditor' ),
-			);
-		}
-
-		update_option( 'wtsa_disable_rsd_link', true );
-
-		return array(
-			'success'   => true,
-			'message'   => __( 'RSD link removed from header.', 'technical-site-auditor' ),
-			'backup_id' => $backup_id,
-		);
-	}
-
-	/**
-	 * Revert the fix.
-	 *
-	 * @param array $backup_data Backup data.
-	 * @return array
-	 */
-	public function revert( $backup_data ) {
-		delete_option( 'wtsa_disable_rsd_link' );
-
-		return array(
-			'success' => true,
-			'message' => __( 'RSD link restored.', 'technical-site-auditor' ),
-		);
-	}
-}
-
-/**
- * WTSA_Fixer_Disable_WLW_Manifest class.
- *
- * Removes Windows Live Writer manifest link from wp_head.
- */
-class WTSA_Fixer_Disable_WLW_Manifest extends WTSA_Fixer_Base {
-
-	/**
-	 * Get action slug.
+	 * Option.
 	 *
 	 * @return string
 	 */
-	public function get_action() {
-		return 'disable_wlw_manifest';
+	protected function option() {
+		return 'wtsa_disable_rsd_link';
 	}
 
 	/**
-	 * Get description.
+	 * Apply message.
 	 *
 	 * @return string
 	 */
-	public function get_description() {
-		return __( 'Remove Windows Live Writer manifest link from header', 'technical-site-auditor' );
+	protected function applied_message() {
+		return __( 'RSD link removed from the page head.', 'technical-site-auditor' );
 	}
 
 	/**
-	 * Get category.
+	 * Prove the fix on the front page (see WTSA_Fixer_Base::verify_effect()).
+	 *
+	 * The EditURI (RSD) link is gone from the head.
+	 *
+	 * @since 3.4.0
+	 *
+	 * @return bool|null
+	 */
+	public function verify_effect() {
+		$page = $this->fetch_front();
+
+		if ( null === $page || 200 !== $page['status'] || false === stripos( $page['body'], '</head>' ) ) {
+			return null;
+		}
+
+		return ! preg_match( '/<link[^>]+rel=["\']EditURI["\']/i', $page['body'] );
+	}
+
+	/**
+	 * Revert message.
 	 *
 	 * @return string
 	 */
-	public function get_category() {
-		return 'performance';
-	}
-
-	/**
-	 * Get related issues.
-	 *
-	 * @return array
-	 */
-	public function get_related_issues() {
-		return array( 'wlw_manifest_enabled' );
-	}
-
-	/**
-	 * Check if already active.
-	 *
-	 * @return bool
-	 */
-	public function is_active() {
-		return (bool) get_option( 'wtsa_disable_wlw_manifest' );
-	}
-
-	/**
-	 * Check if can apply.
-	 *
-	 * @return bool
-	 */
-	public function can_apply() {
-		return ! $this->is_active();
-	}
-
-	/**
-	 * Get status info.
-	 *
-	 * @return array
-	 */
-	public function get_status_info() {
-		if ( $this->is_active() ) {
-			return array(
-				'can_apply' => false,
-				'reason'    => __( 'Already active - WLW manifest link removed', 'technical-site-auditor' ),
-			);
-		}
-		return array(
-			'can_apply' => true,
-			'reason'    => __( 'Ready to apply', 'technical-site-auditor' ),
-		);
-	}
-
-	/**
-	 * Apply the fix.
-	 *
-	 * @return array
-	 */
-	public function apply() {
-		$backup_id = $this->backup->create_backup(
-			'option',
-			$this->get_action(),
-			$this->get_description(),
-			array( 'wlw_manifest_enabled' => true ),
-			1,
-			true
-		);
-
-		if ( ! $backup_id ) {
-			return array(
-				'success' => false,
-				'message' => __( 'Failed to create backup.', 'technical-site-auditor' ),
-			);
-		}
-
-		update_option( 'wtsa_disable_wlw_manifest', true );
-
-		return array(
-			'success'   => true,
-			'message'   => __( 'Windows Live Writer manifest link removed.', 'technical-site-auditor' ),
-			'backup_id' => $backup_id,
-		);
-	}
-
-	/**
-	 * Revert the fix.
-	 *
-	 * @param array $backup_data Backup data.
-	 * @return array
-	 */
-	public function revert( $backup_data ) {
-		delete_option( 'wtsa_disable_wlw_manifest' );
-
-		return array(
-			'success' => true,
-			'message' => __( 'Windows Live Writer manifest link restored.', 'technical-site-auditor' ),
-		);
+	protected function reverted_message() {
+		return __( 'RSD link restored.', 'technical-site-auditor' );
 	}
 }
 
 /**
  * WTSA_Fixer_Disable_Shortlink class.
- *
- * Removes shortlink from wp_head.
  */
-class WTSA_Fixer_Disable_Shortlink extends WTSA_Fixer_Base {
+class WTSA_Fixer_Disable_Shortlink extends WTSA_Fixer_Head_Link_Toggle {
 
 	/**
 	 * Get action slug.
@@ -533,21 +332,21 @@ class WTSA_Fixer_Disable_Shortlink extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Get name.
+	 *
+	 * @return string
+	 */
+	public function get_name() {
+		return __( 'Remove Shortlink', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Remove shortlink from header', 'technical-site-auditor' );
-	}
-
-	/**
-	 * Get category.
-	 *
-	 * @return string
-	 */
-	public function get_category() {
-		return 'performance';
+		return __( 'Removes the ?p=123 shortlink from the page head and the HTTP Link header. ?p=123 URLs keep working.', 'technical-site-auditor' );
 	}
 
 	/**
@@ -560,284 +359,67 @@ class WTSA_Fixer_Disable_Shortlink extends WTSA_Fixer_Base {
 	}
 
 	/**
-	 * Check if already active.
+	 * Slug used before 3.2.
 	 *
-	 * @return bool
+	 * @return string[]
 	 */
-	public function is_active() {
-		return (bool) get_option( 'wtsa_disable_shortlink' );
+	public function get_legacy_actions() {
+		return array( 'remove_shortlink' );
 	}
 
 	/**
-	 * Check if can apply.
+	 * Option.
 	 *
-	 * @return bool
+	 * @return string
 	 */
-	public function can_apply() {
-		return ! $this->is_active();
+	protected function option() {
+		return 'wtsa_disable_shortlink';
 	}
 
 	/**
-	 * Get status info.
+	 * Apply message.
 	 *
-	 * @return array
+	 * @return string
 	 */
-	public function get_status_info() {
-		if ( $this->is_active() ) {
-			return array(
-				'can_apply' => false,
-				'reason'    => __( 'Already active - shortlink removed', 'technical-site-auditor' ),
-			);
-		}
-		return array(
-			'can_apply' => true,
-			'reason'    => __( 'Ready to apply', 'technical-site-auditor' ),
-		);
+	protected function applied_message() {
+		return __( 'Shortlink removed from the page head and HTTP headers. ?p=123 URLs still work.', 'technical-site-auditor' );
 	}
 
 	/**
-	 * Apply the fix.
+	 * Revert message.
 	 *
-	 * @return array
+	 * @return string
 	 */
-	public function apply() {
-		$backup_id = $this->backup->create_backup(
-			'option',
-			$this->get_action(),
-			$this->get_description(),
-			array( 'shortlink_enabled' => true ),
-			1,
-			true
-		);
-
-		if ( ! $backup_id ) {
-			return array(
-				'success' => false,
-				'message' => __( 'Failed to create backup.', 'technical-site-auditor' ),
-			);
-		}
-
-		update_option( 'wtsa_disable_shortlink', true );
-
-		return array(
-			'success'   => true,
-			'message'   => __( 'Shortlink removed from header. ?p=123 URLs still work.', 'technical-site-auditor' ),
-			'backup_id' => $backup_id,
-		);
-	}
-
-	/**
-	 * Revert the fix.
-	 *
-	 * @param array $backup_data Backup data.
-	 * @return array
-	 */
-	public function revert( $backup_data ) {
-		delete_option( 'wtsa_disable_shortlink' );
-
-		return array(
-			'success' => true,
-			'message' => __( 'Shortlink restored.', 'technical-site-auditor' ),
-		);
+	protected function reverted_message() {
+		return __( 'Shortlink restored.', 'technical-site-auditor' );
 	}
 }
 
 /**
- * WTSA_Fixer_Conditional_Block_CSS class.
+ * Remove the head links whose toggle is on.
  *
- * Only loads block editor CSS on pages that use blocks.
- */
-class WTSA_Fixer_Conditional_Block_CSS extends WTSA_Fixer_Base {
-
-	/**
-	 * Get action slug.
-	 *
-	 * @return string
-	 */
-	public function get_action() {
-		return 'conditional_block_css';
-	}
-
-	/**
-	 * Get description.
-	 *
-	 * @return string
-	 */
-	public function get_description() {
-		return __( 'Only load block CSS on pages using blocks (~50KB saved)', 'technical-site-auditor' );
-	}
-
-	/**
-	 * Get category.
-	 *
-	 * @return string
-	 */
-	public function get_category() {
-		return 'performance';
-	}
-
-	/**
-	 * Get related issues.
-	 *
-	 * @return array
-	 */
-	public function get_related_issues() {
-		return array( 'block_editor_css_frontend' );
-	}
-
-	/**
-	 * Check if already active.
-	 *
-	 * @return bool
-	 */
-	public function is_active() {
-		return (bool) get_option( 'wtsa_conditional_block_css' );
-	}
-
-	/**
-	 * Check if can apply.
-	 *
-	 * @return bool
-	 */
-	public function can_apply() {
-		return ! $this->is_active();
-	}
-
-	/**
-	 * Get status info.
-	 *
-	 * @return array
-	 */
-	public function get_status_info() {
-		if ( $this->is_active() ) {
-			return array(
-				'can_apply' => false,
-				'reason'    => __( 'Already active - block CSS conditionally loaded', 'technical-site-auditor' ),
-			);
-		}
-		return array(
-			'can_apply' => true,
-			'reason'    => __( 'Ready to apply', 'technical-site-auditor' ),
-		);
-	}
-
-	/**
-	 * Apply the fix.
-	 *
-	 * @return array
-	 */
-	public function apply() {
-		$backup_id = $this->backup->create_backup(
-			'option',
-			$this->get_action(),
-			$this->get_description(),
-			array( 'block_css_enabled' => true ),
-			1,
-			true
-		);
-
-		if ( ! $backup_id ) {
-			return array(
-				'success' => false,
-				'message' => __( 'Failed to create backup.', 'technical-site-auditor' ),
-			);
-		}
-
-		update_option( 'wtsa_conditional_block_css', true );
-
-		return array(
-			'success'   => true,
-			'message'   => __( 'Block CSS now only loads on pages using blocks. Saves ~50KB on classic pages.', 'technical-site-auditor' ),
-			'backup_id' => $backup_id,
-		);
-	}
-
-	/**
-	 * Revert the fix.
-	 *
-	 * @param array $backup_data Backup data.
-	 * @return array
-	 */
-	public function revert( $backup_data ) {
-		delete_option( 'wtsa_conditional_block_css' );
-
-		return array(
-			'success' => true,
-			'message' => __( 'Block CSS now loads on all pages.', 'technical-site-auditor' ),
-		);
-	}
-}
-
-/**
- * Apply wp_head cleanup based on options.
+ * @return void
  */
 function wtsa_wp_head_cleanup_init() {
-	// Disable Dashicons for non-logged-in users.
-	if ( get_option( 'wtsa_disable_dashicons_frontend' ) ) {
-		add_action( 'wp_enqueue_scripts', 'wtsa_disable_dashicons_frontend', 100 );
-	}
-
-	// Disable feed links.
 	if ( get_option( 'wtsa_disable_feed_links' ) ) {
 		remove_action( 'wp_head', 'feed_links', 2 );
 		remove_action( 'wp_head', 'feed_links_extra', 3 );
 	}
 
-	// Disable RSD link.
 	if ( get_option( 'wtsa_disable_rsd_link' ) ) {
 		remove_action( 'wp_head', 'rsd_link' );
 	}
 
-	// Disable WLW manifest.
-	if ( get_option( 'wtsa_disable_wlw_manifest' ) ) {
-		remove_action( 'wp_head', 'wlwmanifest_link' );
-	}
-
-	// Disable shortlink.
 	if ( get_option( 'wtsa_disable_shortlink' ) ) {
 		remove_action( 'wp_head', 'wp_shortlink_wp_head', 10 );
 		remove_action( 'template_redirect', 'wp_shortlink_header', 11 );
 	}
-
-	// Conditional block CSS.
-	if ( get_option( 'wtsa_conditional_block_css' ) ) {
-		add_action( 'wp_enqueue_scripts', 'wtsa_conditional_block_css', 100 );
-	}
-}
-add_action( 'init', 'wtsa_wp_head_cleanup_init' );
-
-/**
- * Disable Dashicons for non-logged-in users.
- */
-function wtsa_disable_dashicons_frontend() {
-	if ( ! is_user_logged_in() ) {
-		wp_deregister_style( 'dashicons' );
-	}
 }
 
-/**
- * Conditionally load block CSS.
- */
-function wtsa_conditional_block_css() {
-	// Skip in admin.
-	if ( is_admin() ) {
-		return;
-	}
-
-	global $post;
-
-	// Check if post uses blocks.
-	$has_blocks = false;
-
-	if ( $post && isset( $post->post_content ) ) {
-		$has_blocks = has_blocks( $post->post_content );
-	}
-
-	// If no blocks, dequeue block styles.
-	if ( ! $has_blocks ) {
-		wp_dequeue_style( 'wp-block-library' );
-		wp_dequeue_style( 'wp-block-library-theme' );
-		wp_dequeue_style( 'wc-blocks-style' ); // WooCommerce blocks.
-		wp_dequeue_style( 'global-styles' );
-	}
+// This file is required from wtsa_init() on 'init' priority 5; WP_Hook never
+// returns to a priority it has passed, so run directly when init is under way.
+if ( did_action( 'init' ) ) {
+	wtsa_wp_head_cleanup_init();
+} else {
+	add_action( 'init', 'wtsa_wp_head_cleanup_init', 10 );
 }

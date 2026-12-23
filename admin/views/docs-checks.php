@@ -1,6 +1,6 @@
 <?php
 /**
- * Documentation - All Checks Tab.
+ * Help → Check reference, generated from the checker definitions.
  *
  * @package WTSA
  */
@@ -10,102 +10,78 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 ?>
+<p class="tsa-intro">
+	<?php
+	printf(
+		/* translators: 1: number of checks, 2: number of check groups */
+		esc_html__( '%1$d checks in %2$d groups. Each entry shows what the check looks for, its severity, and what a fix involves.', 'technical-site-auditor' ),
+		(int) $tsa_counts['total'],
+		(int) $tsa_counts['checkers']
+	);
+	?>
+</p>
 
-<div class="tsa-card" style="margin-bottom: 20px;">
-	<p>
-		<?php
-		printf(
-			/* translators: %d: total number of checks */
-			esc_html__( 'WP Technical Site Auditor performs %d+ different checks across multiple categories. Each check identifies potential issues that could affect your site\'s SEO, performance, security, or user experience.', 'technical-site-auditor' ),
-			absint( $total_issue_types )
-		);
-		?>
-	</p>
+<div class="tsa-fix-filters" role="search">
+	<label for="wtsa-check-search"><?php esc_html_e( 'Search checks', 'technical-site-auditor' ); ?></label>
+	<input type="search" id="wtsa-check-search" class="tsa-js-ref-search" data-target="#wtsa-check-reference">
+	<span class="tsa-muted tsa-js-ref-count" aria-live="polite"></span>
 </div>
 
-<?php
-// Group checkers by category.
-$checker_categories = array(
-	'security'     => array(
-		'name'     => __( 'Security', 'technical-site-auditor' ),
-		'icon'     => 'shield',
-		'checkers' => array( 'security' ),
-	),
-	'seo'          => array(
-		'name'     => __( 'SEO & Meta', 'technical-site-auditor' ),
-		'icon'     => 'search',
-		'checkers' => array( 'meta', 'robots', 'content', 'schema', 'urls' ),
-	),
-	'performance'  => array(
-		'name'     => __( 'Performance', 'technical-site-auditor' ),
-		'icon'     => 'performance',
-		'checkers' => array( 'performance', 'server', 'assets', 'fonts' ),
-	),
-	'database'     => array(
-		'name'     => __( 'Database', 'technical-site-auditor' ),
-		'icon'     => 'database',
-		'checkers' => array( 'database' ),
-	),
-	'links'        => array(
-		'name'     => __( 'Links', 'technical-site-auditor' ),
-		'icon'     => 'admin-links',
-		'checkers' => array( 'links', 'redirects' ),
-	),
-	'images'       => array(
-		'name'     => __( 'Images & Media', 'technical-site-auditor' ),
-		'icon'     => 'format-image',
-		'checkers' => array( 'images', 'iframes' ),
-	),
-	'accessibility' => array(
-		'name'     => __( 'Accessibility', 'technical-site-auditor' ),
-		'icon'     => 'universal-access',
-		'checkers' => array( 'accessibility' ),
-	),
-	'pagebuilders' => array(
-		'name'     => __( 'Page Builders', 'technical-site-auditor' ),
-		'icon'     => 'admin-customizer',
-		'checkers' => array( 'pagebuilders' ),
-	),
-	'woocommerce'  => array(
-		'name'     => __( 'WooCommerce', 'technical-site-auditor' ),
-		'icon'     => 'cart',
-		'checkers' => array( 'woocommerce' ),
-		'premium'  => true,
-	),
-);
+<div id="wtsa-check-reference">
+	<?php foreach ( $all_checkers as $tsa_slug => $tsa_checker ) : ?>
+		<?php
+		try {
+			$tsa_defs = (array) $tsa_checker->get_issue_definitions();
+		} catch ( Throwable $e ) {
+			$tsa_defs = array();
+		}
 
-foreach ( $all_checkers as $checker ) :
-	$slug        = $checker->get_slug();
-	$name        = $checker->get_name();
-	$definitions = $checker->get_issue_definitions();
-	$is_premium  = method_exists( $checker, 'requires_premium' ) && $checker->requires_premium();
+		if ( empty( $tsa_defs ) ) {
+			continue;
+		}
 
-	if ( empty( $definitions ) ) {
-		continue;
-	}
-	?>
-	<div class="tsa-checker-section">
-		<div class="tsa-checker-header">
-			<h3>
-				<?php echo esc_html( $name ); ?>
-				<?php if ( $is_premium ) : ?>
-					<span class="tsa-premium-badge"><?php esc_html_e( 'Premium', 'technical-site-auditor' ); ?></span>
-				<?php endif; ?>
-			</h3>
-			<span class="tsa-badge"><?php echo esc_html( count( $definitions ) ); ?> <?php esc_html_e( 'checks', 'technical-site-auditor' ); ?></span>
-		</div>
-		<ul class="tsa-checker-issues">
-			<?php foreach ( $definitions as $issue_key => $issue ) : ?>
-				<li>
-					<div class="tsa-issue-info">
-						<div class="tsa-issue-title"><?php echo esc_html( $issue['title'] ); ?></div>
-						<div class="tsa-issue-desc"><?php echo esc_html( $issue['description'] ); ?></div>
+		$tsa_available = ! method_exists( $tsa_checker, 'is_available' ) || $tsa_checker->is_available();
+		$tsa_group_id  = 'wtsa-ref-' . sanitize_html_class( $tsa_slug );
+		?>
+		<section class="tsa-ref-group tsa-js-ref-group">
+			<h2 class="tsa-ref-group__title">
+				<button type="button" class="tsa-disclosure" aria-expanded="false" aria-controls="<?php echo esc_attr( $tsa_group_id ); ?>">
+					<span class="dashicons dashicons-arrow-right-alt2 tsa-chevron" aria-hidden="true"></span>
+					<?php echo esc_html( $tsa_checker->get_name() ); ?>
+					<span class="tsa-tab-count"><?php echo esc_html( count( $tsa_defs ) ); ?></span>
+					<?php if ( ! $tsa_available ) : ?>
+						<span class="tsa-muted"><?php esc_html_e( '(runs when the plugin it checks is active)', 'technical-site-auditor' ); ?></span>
+					<?php endif; ?>
+				</button>
+			</h2>
+			<dl class="tsa-ref-list" id="<?php echo esc_attr( $tsa_group_id ); ?>" hidden>
+				<?php foreach ( $tsa_defs as $tsa_type => $tsa_def ) : ?>
+					<?php
+					if ( ! is_array( $tsa_def ) || empty( $tsa_def['title'] ) ) {
+						continue;
+					}
+					$tsa_sev = isset( $tsa_def['severity'] ) ? $tsa_def['severity'] : 'notice';
+					$tsa_ft  = WTSA_Admin::display_fix_type( $tsa_type, isset( $tsa_def['fix_type'] ) ? $tsa_def['fix_type'] : 'guided' );
+					?>
+					<div class="tsa-ref-item tsa-js-ref-item" data-search="<?php echo esc_attr( strtolower( $tsa_def['title'] . ' ' . $tsa_type . ' ' . ( isset( $tsa_def['description'] ) ? $tsa_def['description'] : '' ) ) ); ?>">
+						<dt>
+							<?php echo esc_html( $tsa_def['title'] ); ?>
+							<span class="tsa-severity tsa-severity--<?php echo esc_attr( $tsa_sev ); ?>"><?php echo esc_html( wtsa_get_severity_label( $tsa_sev ) ); ?></span>
+							<span class="tsa-fix-type tsa-fix-type--<?php echo esc_attr( $tsa_ft ); ?>"><?php echo esc_html( wtsa_get_fix_type_label( $tsa_ft ) ); ?></span>
+						</dt>
+						<dd>
+							<?php if ( ! empty( $tsa_def['description'] ) ) : ?>
+								<p><?php echo esc_html( $tsa_def['description'] ); ?></p>
+							<?php endif; ?>
+							<?php if ( ! empty( $tsa_def['how_to_fix'] ) ) : ?>
+								<p><strong><?php esc_html_e( 'How to fix:', 'technical-site-auditor' ); ?></strong> <?php echo esc_html( $tsa_def['how_to_fix'] ); ?></p>
+							<?php endif; ?>
+							<p class="tsa-muted"><code><?php echo esc_html( $tsa_type ); ?></code></p>
+						</dd>
 					</div>
-					<span class="tsa-severity tsa-severity-<?php echo esc_attr( $issue['severity'] ); ?>">
-						<?php echo esc_html( $issue['severity'] ); ?>
-					</span>
-				</li>
-			<?php endforeach; ?>
-		</ul>
-	</div>
-<?php endforeach; ?>
+				<?php endforeach; ?>
+			</dl>
+		</section>
+	<?php endforeach; ?>
+	<p class="tsa-muted tsa-js-ref-none" hidden><?php esc_html_e( 'Nothing matches your search.', 'technical-site-auditor' ); ?></p>
+</div>

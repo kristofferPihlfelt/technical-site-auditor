@@ -2,8 +2,14 @@
 /**
  * Cleanup Checker.
  *
- * Checks for optimization opportunities and bloat removal.
- * These are not "issues" per se, but opportunities to optimize.
+ * Checks for leftovers and bloat that are safe to remove.
+ *
+ * Conditions owned by other checkers are not repeated here (3.3): the
+ * generator tag (security: wordpress_version_exposed), the REST users
+ * endpoint (security: rest_api_user_enum), pingbacks (security:
+ * pingback_enabled) and spam/trash/revision counts (database: excessive_*).
+ * Admin preferences (welcome panel, dashboard widgets, admin bar, default
+ * widgets) are settings on the Fixes page, not issues.
  *
  * @package WTSA
  */
@@ -19,6 +25,15 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Checks for cleanup and optimization opportunities (site-wide).
  */
 class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
+
+	/**
+	 * Auto-drafts older than this many days mean core's daily
+	 * wp_scheduled_auto_draft_delete event (which removes auto-drafts older
+	 * than 7 days) has not run.
+	 *
+	 * @var int
+	 */
+	const STALE_AUTO_DRAFT_DAYS = 8;
 
 	/**
 	 * Get the checker slug.
@@ -55,171 +70,46 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 	public function get_issue_definitions() {
 		return array(
 			// Comments System.
-			'comments_enabled'           => array(
-				'title'       => __( 'Comments system enabled', 'technical-site-auditor' ),
-				'description' => __( 'If you don\'t use comments, disabling saves database queries and removes spam vectors.', 'technical-site-auditor' ),
-				'why_matters' => __( 'The comments system runs database queries on every page, processes comment forms, and attracts spam bots. If you never use comments, all this overhead serves no purpose.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to completely disable comments site-wide. This removes comment forms, closes existing comments, and prevents spam. If you want comments on some posts, do this manually in Settings → Discussion.', 'technical-site-auditor' ),
+			'comments_enabled'     => array(
+				'title'       => __( 'Comments open but never used', 'technical-site-auditor' ),
+				'description' => __( 'New posts accept comments, but the site has no approved comments at all. If you do not use comments, closing them removes a spam target.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Go to Settings → Discussion and uncheck "Allow people to submit comments on new posts". That only affects new posts: to close comments on existing posts, select them under Posts → All Posts, choose Bulk actions → Edit, set Comments to "Do not allow" and click Update (repeat for Pages). Block themes still show a comment form where the Comments block is in a template until the post is closed.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'auto',
 				'fixer'       => 'disable_comments',
 				'category'    => 'comments',
 			),
-			'pingbacks_enabled'          => array(
-				'title'       => __( 'Pingbacks/trackbacks enabled', 'technical-site-auditor' ),
-				'description' => __( 'Pingbacks are rarely used and can be exploited for DDoS attacks.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Pingbacks notify other blogs when you link to them (and vice versa). This 2000s-era feature is now mostly used by spammers and for DDoS amplification attacks. Legitimate use is extremely rare.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to disable pingbacks and trackbacks. Or manually: Settings → Discussion → uncheck both pingback options. This stops spam and prevents your site from being used in DDoS attacks.', 'technical-site-auditor' ),
+			'orphaned_cron_events' => array(
+				'title'       => __( 'Possibly orphaned cron events', 'technical-site-auditor' ),
+				'description' => __( 'Scheduled cron events were found that have no registered handler and do not match any active plugin, must-use plugin or theme. They MAY be leftovers from removed plugins. Some plugins register their handler only while cron runs, so verify before removing anything.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Install a cron viewer such as WP Crontrol and open Tools → Cron Events. For each listed hook, check whether it belongs to a plugin or theme you have removed (the hook name usually starts with the plugin\'s prefix). Delete only events you can attribute to removed software, with WP Crontrol\'s Delete link or wp cron event delete hook_name. An event without a handler does nothing when it runs, so leaving one in place is harmless.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'disable_pingbacks',
-				'category'    => 'comments',
-			),
-			'spam_comments_exist'        => array(
-				'title'       => __( 'Spam comments in database', 'technical-site-auditor' ),
-				'description' => __( 'Spam comments waste database space and slow down queries.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Spam comments accumulate in your database, slowing down comment queries and increasing backup sizes. Thousands of spam entries can make the Comments admin page unusable.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to permanently delete all spam comments. Or manually: Comments → Spam → Empty Spam. Install Akismet for automatic spam filtering to prevent future buildup.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'clean_spam_comments',
-				'category'    => 'comments',
-			),
-			'welcome_panel_shown'        => array(
-				'title'       => __( 'Welcome panel visible', 'technical-site-auditor' ),
-				'description' => __( 'The "Welcome to WordPress" dashboard panel can be hidden.', 'technical-site-auditor' ),
-				'why_matters' => __( 'The welcome panel takes up dashboard space with information you\'ve likely already seen. On established sites, it\'s just visual clutter that pushes more useful widgets down.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to hide the welcome panel for all users. Or manually: click "Dismiss" on the panel, or use Screen Options → uncheck "Welcome".', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'hide_welcome_panel',
-				'category'    => 'admin',
-			),
-			'dashboard_widgets_default'  => array(
-				'title'       => __( 'Default dashboard widgets', 'technical-site-auditor' ),
-				'description' => __( 'Default dashboard widgets like Quick Draft and Events can be removed.', 'technical-site-auditor' ),
-				'why_matters' => __( 'WordPress\'s default dashboard includes widgets for quick drafts, news, and events that most people never use. They add visual clutter and can make page loads slightly slower.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to remove rarely-used dashboard widgets. This creates a cleaner, faster-loading dashboard. You can always re-enable widgets via Screen Options if needed.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'clean_dashboard_widgets',
-				'category'    => 'admin',
-			),
-			'admin_bar_bloated'          => array(
-				'title'       => __( 'Admin bar has unused items', 'technical-site-auditor' ),
-				'description' => __( 'Admin bar contains items like WP logo and comments that can be removed.', 'technical-site-auditor' ),
-				'why_matters' => __( 'The admin bar includes items like the WordPress logo menu (links to wordpress.org) and comment counts that many users never click. Simplifying it improves focus and reduces clutter.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to remove the WordPress logo, New Content dropdown, and comments icon from the admin bar. Core functionality remains - just less visual noise.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'simplify_admin_bar',
-				'category'    => 'admin',
-			),
-			'unused_widgets_registered'  => array(
-				'title'       => __( 'Unused widgets registered', 'technical-site-auditor' ),
-				'description' => __( 'WordPress registers widgets you may never use (Calendar, Meta, RSS, Tag Cloud).', 'technical-site-auditor' ),
-				'why_matters' => __( 'WordPress registers 15+ widget types by default. Most sites use 3-5. The unused ones clutter the Widgets screen and add tiny amounts of overhead. No one uses the Calendar or Meta widgets anymore.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to unregister commonly unused widgets: Calendar, Meta, RSS, Tag Cloud, Archives. If you need any of these later, you can re-enable them.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'unregister_unused_widgets',
-				'category'    => 'widgets',
-			),
-			'rest_api_public'            => array(
-				'title'       => __( 'REST API publicly accessible', 'technical-site-auditor' ),
-				'description' => __( 'REST API is open to unauthenticated requests.', 'technical-site-auditor' ),
-				'why_matters' => __( 'The REST API exposes site data (posts, users, comments) to any unauthenticated request. While necessary for some plugins, full public access exposes more information than most sites need to share.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to require authentication for REST API access. Note: This may break some plugins that rely on public REST access. Test after enabling, especially forms and interactive features.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'restrict_rest_api',
-				'category'    => 'api',
-			),
-			'rest_users_exposed'         => array(
-				'title'       => __( 'User data exposed via REST API', 'technical-site-auditor' ),
-				'description' => __( '/wp-json/wp/v2/users endpoint reveals usernames.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Anyone can visit /wp-json/wp/v2/users and see all your usernames, IDs, and profile URLs. Attackers use this to find admin usernames for brute force attacks.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to disable the users endpoint for non-logged-in visitors. The endpoint will return an error for guests but work normally for logged-in users and authenticated API calls.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'disable_rest_users',
-				'category'    => 'api',
-			),
-			'generator_meta_visible'     => array(
-				'title'       => __( 'WordPress version exposed', 'technical-site-auditor' ),
-				'description' => __( 'Generator meta tag reveals WordPress version.', 'technical-site-auditor' ),
-				'why_matters' => __( 'The generator tag shows your exact WordPress version (e.g., "WordPress 6.4.2"). Hackers use automated tools to find sites running outdated versions with known vulnerabilities.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to remove the generator meta tag from your HTML. Your WordPress version will no longer be visible in the source code. Keep WordPress updated regardless.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'remove_generator',
-				'category'    => 'header',
-			),
-			'orphaned_cron_events'       => array(
-				'title'       => __( 'Orphaned cron events', 'technical-site-auditor' ),
-				'description' => __( 'Cron events from deactivated plugins still exist.', 'technical-site-auditor' ),
-				'why_matters' => __( 'When plugins are deactivated, their scheduled cron events often remain. WordPress still tries to run these events, finding no handler, wasting cycles. Over time, orphaned events accumulate.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to remove cron events that no longer have handlers (orphaned events). This cleans up leftover scheduled tasks from plugins you no longer use.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'clean_orphaned_cron',
+				'fix_type'    => 'guided',
 				'category'    => 'cron',
 			),
-			'media_unused'               => array(
-				'title'       => __( 'Unused media files', 'technical-site-auditor' ),
-				'description' => __( 'Media files not attached to any content.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Orphaned media files waste storage space and make your Media Library cluttered. Large sites can accumulate gigabytes of unused images, increasing backup sizes and hosting costs.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Use a plugin like "Media Cleaner" to identify unused media. Review carefully before deleting - some images may be used in CSS, page builders, or widgets that aren\'t detected. Always backup first.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'guided',
-				'category'    => 'media',
-			),
-			'inactive_themes'            => array(
-				'title'       => __( 'Inactive themes installed', 'technical-site-auditor' ),
-				'description' => __( 'Inactive themes should be deleted for security.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Inactive themes can have security vulnerabilities that hackers exploit - the code exists even if not active. They also waste disk space and clutter the Themes screen.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Keep only your active theme, its parent theme (if using a child), and one fallback theme (latest Twenty* theme). Delete all others via Appearance → Themes → click theme → Delete.', 'technical-site-auditor' ),
+			'inactive_themes'      => array(
+				'title'       => __( 'Several inactive themes installed', 'technical-site-auditor' ),
+				'description' => __( 'More than one inactive theme is installed. Keeping one default theme as a fallback is recommended; the others are unused code that still needs updates.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Keep your active theme, its parent theme if you use a child theme, and one recent default theme (Twenty Twenty-Five or newer) as a fallback. Delete the others under Appearance → Themes: click the theme, then Delete in the lower right corner (or wp theme delete theme-slug). On multisite, themes are deleted network-wide under Network Admin → Themes, so check that no subsite uses them first.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'guided',
 				'category'    => 'themes',
 			),
-			'default_themes_unused'      => array(
-				'title'       => __( 'Default themes not needed', 'technical-site-auditor' ),
-				'description' => __( 'Keep only one fallback theme (latest Twenty* theme).', 'technical-site-auditor' ),
-				'why_matters' => __( 'WordPress ships with multiple Twenty* themes (2021, 2022, 2023, 2024). You only need one as a fallback if your theme breaks. The others are just wasting 5-10MB each.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Keep only the latest Twenty* theme (e.g., Twenty Twenty-Four) and delete older ones. This one theme serves as your emergency fallback. Delete via Appearance → Themes.', 'technical-site-auditor' ),
+			'default_themes_unused' => array(
+				'title'       => __( 'Several unused default themes', 'technical-site-auditor' ),
+				'description' => __( 'More than one inactive Twenty* default theme is installed. One is enough as a fallback.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Keep the newest Twenty* theme as your fallback (WordPress falls back to it if the active theme breaks) and delete the older ones under Appearance → Themes → click the theme → Delete, or with wp theme delete twentytwentyone. If wp-config.php sets WP_DEFAULT_THEME, keep the theme it names.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'guided',
 				'category'    => 'themes',
 			),
-			'post_revisions_excessive'   => array(
-				'title'       => __( 'Excessive post revisions', 'technical-site-auditor' ),
-				'description' => __( 'Old post revisions are using database space.', 'technical-site-auditor' ),
-				'why_matters' => __( 'WordPress stores every revision indefinitely. Posts edited frequently can have 50-100+ revisions, each a complete copy. This bloats your database exponentially.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to delete old revisions, keeping only the 5 most recent per post. Then add define(\'WP_POST_REVISIONS\', 5); to wp-config.php to limit future revisions.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'clean_revisions',
-				'category'    => 'database',
-			),
-			'auto_drafts_exist'          => array(
-				'title'       => __( 'Auto-draft posts exist', 'technical-site-auditor' ),
-				'description' => __( 'Abandoned auto-drafts are cluttering the database.', 'technical-site-auditor' ),
-				'why_matters' => __( 'When you click "Add New Post" then navigate away, WordPress creates an auto-draft. These abandoned entries accumulate over time, cluttering the database with empty content.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to delete all auto-draft posts. These are empty placeholder posts that were never published or saved. Safe to delete.', 'technical-site-auditor' ),
+			'auto_drafts_exist'    => array(
+				'title'       => __( 'Old auto-drafts are not being cleaned up', 'technical-site-auditor' ),
+				'description' => __( 'Auto-drafts older than a week remain in the database. WordPress normally deletes them daily, so the scheduled cleanup is not running.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Auto-drafts are the empty placeholders WordPress creates when someone opens "Add New". Delete the old ones with a cleanup plugin such as WP-Optimize, or with WP-CLI: wp post delete $(wp post list --post_status=auto-draft --format=ids) --force. Then check why the daily wp_scheduled_auto_draft_delete event did not run: see Tools → Site Health, wp cron event list, and if DISABLE_WP_CRON is set make sure a server cron job calls wp-cron.php.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'auto',
 				'fixer'       => 'clean_auto_drafts',
-				'category'    => 'database',
-			),
-			'trashed_posts_exist'        => array(
-				'title'       => __( 'Trashed posts exist', 'technical-site-auditor' ),
-				'description' => __( 'Posts in trash are using database space.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Trashed posts remain in your database until you empty the trash. WordPress should auto-delete after 30 days but this doesn\'t always work. Old trash piles up wasting space.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Click Auto-Fix to permanently delete all trashed posts. Review your trash first to ensure nothing important is there - this action cannot be undone.', 'technical-site-auditor' ),
-				'severity'    => 'notice',
-				'fix_type'    => 'auto',
-				'fixer'       => 'clean_trash',
 				'category'    => 'database',
 			),
 		);
@@ -237,18 +127,6 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 		// Comments checks.
 		$issues = array_merge( $issues, $this->check_comments_system() );
 
-		// Admin checks.
-		$issues = array_merge( $issues, $this->check_admin_bloat() );
-
-		// Widgets checks.
-		$issues = array_merge( $issues, $this->check_unused_widgets() );
-
-		// REST API checks.
-		$issues = array_merge( $issues, $this->check_rest_api() );
-
-		// Header bloat checks.
-		$issues = array_merge( $issues, $this->check_header_bloat() );
-
 		// Cron checks.
 		$issues = array_merge( $issues, $this->check_cron_events() );
 
@@ -256,7 +134,7 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 		$issues = array_merge( $issues, $this->check_themes() );
 
 		// Database cleanup checks.
-		$issues = array_merge( $issues, $this->check_database_bloat() );
+		$issues = array_merge( $issues, $this->check_auto_drafts() );
 
 		return $issues;
 	}
@@ -276,9 +154,9 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 			// Check if any posts actually have comments.
 			global $wpdb;
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$comment_count = $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->comments} WHERE comment_approved = '1'" );
+			$comment_count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->comments} WHERE comment_approved = '1'" );
 
-			if ( $comment_count == 0 ) {
+			if ( 0 === $comment_count ) {
 				$issues[] = $this->create_issue(
 					'comments_enabled',
 					home_url(),
@@ -290,127 +168,26 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 			}
 		}
 
-		// Check pingbacks.
-		$pingbacks_open = get_option( 'default_pingback_flag' ) || get_option( 'default_ping_status' ) === 'open';
-
-		if ( $pingbacks_open && ! get_option( 'wtsa_disable_pingbacks' ) ) {
-			$issues[] = $this->create_issue( 'pingbacks_enabled', home_url() );
-		}
-
-		// Check spam comments.
-		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$spam_count = $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->comments} WHERE comment_approved = 'spam'" );
-
-		if ( $spam_count > 0 ) {
-			$issues[] = $this->create_issue(
-				'spam_comments_exist',
-				home_url(),
-				array(
-					'count' => (int) $spam_count,
-				)
-			);
-		}
-
 		return $issues;
 	}
 
 	/**
-	 * Check admin bloat.
+	 * Slugs of every active plugin, including network-activated ones.
 	 *
-	 * @return array Issues found.
+	 * @return array Plugin basenames (dir/file.php).
 	 */
-	private function check_admin_bloat() {
-		$issues = array();
+	private function get_active_plugin_files() {
+		$plugins = get_option( 'active_plugins', array() );
+		$plugins = is_array( $plugins ) ? $plugins : array();
 
-		// Check welcome panel.
-		if ( ! get_option( 'wtsa_hide_welcome_panel' ) ) {
-			$issues[] = $this->create_issue( 'welcome_panel_shown', home_url() );
+		if ( is_multisite() ) {
+			$network = get_site_option( 'active_sitewide_plugins', array() );
+			if ( is_array( $network ) ) {
+				$plugins = array_merge( $plugins, array_keys( $network ) );
+			}
 		}
 
-		// Check dashboard widgets.
-		if ( ! get_option( 'wtsa_clean_dashboard_widgets' ) ) {
-			$issues[] = $this->create_issue( 'dashboard_widgets_default', home_url() );
-		}
-
-		// Check admin bar.
-		if ( ! get_option( 'wtsa_simplify_admin_bar' ) ) {
-			$issues[] = $this->create_issue( 'admin_bar_bloated', home_url() );
-		}
-
-		return $issues;
-	}
-
-	/**
-	 * Check for unused widgets.
-	 *
-	 * @return array Issues found.
-	 */
-	private function check_unused_widgets() {
-		$issues = array();
-
-		// List of commonly unused default widgets.
-		$unused_widgets = array(
-			'WP_Widget_Calendar',
-			'WP_Widget_Meta',
-			'WP_Widget_RSS',
-			'WP_Widget_Tag_Cloud',
-			'WP_Widget_Archives',
-		);
-
-		$registered_widgets = array();
-		global $wp_widget_factory;
-
-		if ( isset( $wp_widget_factory->widgets ) ) {
-			$registered_widgets = array_keys( $wp_widget_factory->widgets );
-		}
-
-		$unused_registered = array_intersect( $unused_widgets, $registered_widgets );
-
-		if ( ! empty( $unused_registered ) && ! get_option( 'wtsa_unregister_unused_widgets' ) ) {
-			$issues[] = $this->create_issue(
-				'unused_widgets_registered',
-				home_url(),
-				array(
-					'widgets' => $unused_registered,
-					'count'   => count( $unused_registered ),
-				)
-			);
-		}
-
-		return $issues;
-	}
-
-	/**
-	 * Check REST API exposure.
-	 *
-	 * @return array Issues found.
-	 */
-	private function check_rest_api() {
-		$issues = array();
-
-		// Check if REST API users endpoint is accessible.
-		if ( ! get_option( 'wtsa_disable_rest_users' ) ) {
-			$issues[] = $this->create_issue( 'rest_users_exposed', home_url() );
-		}
-
-		return $issues;
-	}
-
-	/**
-	 * Check header bloat.
-	 *
-	 * @return array Issues found.
-	 */
-	private function check_header_bloat() {
-		$issues = array();
-
-		// Generator meta.
-		if ( has_action( 'wp_head', 'wp_generator' ) && ! get_option( 'wtsa_remove_generator' ) ) {
-			$issues[] = $this->create_issue( 'generator_meta_visible', home_url() );
-		}
-
-		return $issues;
+		return array_values( array_unique( array_filter( $plugins, 'is_string' ) ) );
 	}
 
 	/**
@@ -421,39 +198,128 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 	private function check_cron_events() {
 		$issues = array();
 
-		$cron = _get_cron_array();
-		if ( empty( $cron ) ) {
+		if ( ! function_exists( '_get_cron_array' ) ) {
 			return $issues;
 		}
 
-		$active_plugins = get_option( 'active_plugins', array() );
-		$orphaned       = array();
+		$cron = _get_cron_array();
+		if ( empty( $cron ) || ! is_array( $cron ) ) {
+			return $issues;
+		}
 
-		foreach ( $cron as $timestamp => $hooks ) {
-			foreach ( $hooks as $hook => $events ) {
-				// Check if this looks like a plugin hook and plugin is not active.
-				$plugin_prefixes = array( 'wp_rocket_', 'wpseo_', 'wpsc_', 'litespeed_', 'updraftplus_' );
+		// WordPress core cron hooks - never flag these.
+		$core_hooks = array(
+			'wp_version_check',
+			'wp_update_plugins',
+			'wp_update_themes',
+			'wp_maybe_auto_update',
+			'wp_scheduled_delete',
+			'wp_scheduled_auto_draft_delete',
+			'delete_expired_transients',
+			'wp_privacy_delete_old_export_files',
+			'recovery_mode_clean_expired_keys',
+			'wp_site_health_scheduled_check',
+			'wp_https_detection',
+			'wp_update_user_counts',
+			'wp_delete_temp_updater_backups',
+			'wp_split_shared_term_batch',
+			'wp_update_comment_type_batch',
+			'wp_batch_split_terms',
+			'do_pings',
+			'publish_future_post',
+			'importer_scheduled_cleanup',
+			'upgrader_scheduled_cleanup',
+		);
 
-				foreach ( $plugin_prefixes as $prefix ) {
-					if ( strpos( $hook, $prefix ) === 0 ) {
-						// Check if plugin is active.
-						$plugin_active = false;
-						foreach ( $active_plugins as $plugin ) {
-							if ( strpos( $plugin, str_replace( '_', '-', rtrim( $prefix, '_' ) ) ) !== false ) {
-								$plugin_active = true;
-								break;
-							}
-						}
+		// Build loose match candidates from every active plugin (including
+		// network-activated ones), every must-use plugin and the active theme
+		// and its parent, in '-', '_' and collapsed variants.
+		$names = array();
 
-						if ( ! $plugin_active ) {
-							$orphaned[] = $hook;
-						}
-					}
+		foreach ( $this->get_active_plugin_files() as $plugin ) {
+			$dir = dirname( $plugin );
+			if ( '.' !== $dir && '' !== $dir ) {
+				$names[] = $dir;
+			}
+			$names[] = basename( $plugin, '.php' );
+		}
+
+		if ( function_exists( 'get_mu_plugins' ) ) {
+			foreach ( array_keys( (array) get_mu_plugins() ) as $mu_file ) {
+				$names[] = basename( (string) $mu_file, '.php' );
+			}
+		}
+
+		$names[] = (string) get_stylesheet();
+		$names[] = (string) get_template();
+
+		$candidates = array();
+
+		foreach ( $names as $name ) {
+			$part = strtolower( trim( (string) $name ) );
+			if ( '' === $part ) {
+				continue;
+			}
+
+			$candidates[] = $part;
+			$candidates[] = str_replace( '-', '_', $part );
+			$candidates[] = str_replace( '_', '-', $part );
+			$candidates[] = str_replace( array( '-', '_' ), '', $part );
+
+			// Individual name segments as aliases (e.g. "wordpress-seo"
+			// also matches hooks prefixed "seo_" or "wordpress_").
+			foreach ( preg_split( '/[-_]/', $part ) as $segment ) {
+				if ( strlen( $segment ) >= 3 ) {
+					$candidates[] = $segment;
 				}
 			}
 		}
 
-		$orphaned = array_unique( $orphaned );
+		$candidates = array_unique( array_filter( $candidates ) );
+		$orphaned   = array();
+
+		foreach ( $cron as $timestamp => $hooks ) {
+			if ( ! is_array( $hooks ) ) {
+				continue;
+			}
+
+			foreach ( $hooks as $hook => $events ) {
+				$hook = (string) $hook;
+
+				// (a) Skip WP core hooks.
+				if ( in_array( $hook, $core_hooks, true ) ) {
+					continue;
+				}
+
+				// (b) A registered handler means the owner is still active.
+				if ( has_action( $hook ) ) {
+					continue;
+				}
+
+				// (c) Skip hooks whose name loosely matches any active plugin,
+				// must-use plugin or theme.
+				$hook_lower     = strtolower( $hook );
+				$hook_collapsed = str_replace( array( '-', '_' ), '', $hook_lower );
+				$matches_active = false;
+
+				foreach ( $candidates as $candidate ) {
+					$candidate_collapsed = str_replace( array( '-', '_' ), '', $candidate );
+					if ( '' === $candidate_collapsed ) {
+						continue;
+					}
+					if ( false !== strpos( $hook_lower, $candidate ) || false !== strpos( $hook_collapsed, $candidate_collapsed ) ) {
+						$matches_active = true;
+						break;
+					}
+				}
+
+				if ( ! $matches_active ) {
+					$orphaned[] = $hook;
+				}
+			}
+		}
+
+		$orphaned = array_values( array_unique( $orphaned ) );
 
 		if ( count( $orphaned ) > 0 ) {
 			$issues[] = $this->create_issue(
@@ -472,25 +338,44 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 	/**
 	 * Check themes.
 	 *
+	 * Consistent with system_health's no_default_theme ("none installed"):
+	 * the recommendation everywhere is to keep exactly one default theme as a
+	 * fallback, so neither check fires on a site that follows it.
+	 *
 	 * @return array Issues found.
 	 */
 	private function check_themes() {
 		$issues = array();
 
+		// Themes are network-wide on multisite: report them once, from the
+		// main site, and only from the network's point of view.
+		if ( is_multisite() && function_exists( 'is_main_site' ) && ! is_main_site() ) {
+			return $issues;
+		}
+
+		if ( ! function_exists( 'wp_get_themes' ) ) {
+			return $issues;
+		}
+
 		$all_themes    = wp_get_themes();
 		$active_theme  = get_stylesheet();
 		$parent_theme  = get_template();
+		$fallback      = defined( 'WP_DEFAULT_THEME' ) ? (string) WP_DEFAULT_THEME : '';
 		$inactive      = array();
 		$default_count = 0;
 
 		foreach ( $all_themes as $slug => $theme ) {
-			if ( $slug !== $active_theme && $slug !== $parent_theme ) {
-				$inactive[] = $theme->get( 'Name' );
+			$slug = (string) $slug;
 
-				// Count Twenty* themes.
-				if ( strpos( $slug, 'twenty' ) === 0 ) {
-					$default_count++;
-				}
+			if ( $slug === $active_theme || $slug === $parent_theme ) {
+				continue;
+			}
+
+			$inactive[] = $theme->get( 'Name' );
+
+			// Count Twenty* themes (excluding child themes).
+			if ( 0 === strpos( $slug, 'twenty' ) && false === strpos( $slug, '-child' ) ) {
+				$default_count++;
 			}
 		}
 
@@ -510,7 +395,8 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 				'default_themes_unused',
 				home_url(),
 				array(
-					'count' => $default_count,
+					'count'            => $default_count,
+					'wp_default_theme' => $fallback,
 				)
 			);
 		}
@@ -519,58 +405,41 @@ class WTSA_Checker_Cleanup extends WTSA_Checker_Base {
 	}
 
 	/**
-	 * Check database bloat.
+	 * Check for auto-drafts that the daily cleanup should have removed.
+	 *
+	 * An auto-draft is created each time someone opens "Add New", and core
+	 * deletes those older than 7 days once a day, so a count above zero is
+	 * normal. Only auto-drafts older than STALE_AUTO_DRAFT_DAYS are evidence
+	 * that the cleanup has stopped.
 	 *
 	 * @return array Issues found.
 	 */
-	private function check_database_bloat() {
+	private function check_auto_drafts() {
 		$issues = array();
 		global $wpdb;
 
-		// Check revisions.
+		// Core compares post_date (local time) to NOW() as well.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$revision_count = $wpdb->get_var(
-			"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'revision'"
+		$stale = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = 'auto-draft' AND post_date < DATE_SUB( NOW(), INTERVAL %d DAY )",
+				self::STALE_AUTO_DRAFT_DAYS
+			)
 		);
 
-		if ( $revision_count > 100 ) {
-			$issues[] = $this->create_issue(
-				'post_revisions_excessive',
-				home_url(),
-				array(
-					'count' => (int) $revision_count,
-				)
+		if ( $stale >= 10 ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$total = (int) $wpdb->get_var(
+				"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = 'auto-draft'"
 			);
-		}
 
-		// Check auto-drafts.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$auto_draft_count = $wpdb->get_var(
-			"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = 'auto-draft'"
-		);
-
-		if ( $auto_draft_count > 0 ) {
 			$issues[] = $this->create_issue(
 				'auto_drafts_exist',
 				home_url(),
 				array(
-					'count' => (int) $auto_draft_count,
-				)
-			);
-		}
-
-		// Check trash.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$trash_count = $wpdb->get_var(
-			"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = 'trash'"
-		);
-
-		if ( $trash_count > 0 ) {
-			$issues[] = $this->create_issue(
-				'trashed_posts_exist',
-				home_url(),
-				array(
-					'count' => (int) $trash_count,
+					'count'           => $total,
+					'older_than_days' => self::STALE_AUTO_DRAFT_DAYS,
+					'stale_count'     => $stale,
 				)
 			);
 		}

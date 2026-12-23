@@ -62,9 +62,11 @@ class WTSA_Database {
 	/**
 	 * Create all database tables.
 	 *
-	 * Called on plugin activation and upgrade.
+	 * Called on plugin activation and upgrade. The stored DB version is only
+	 * bumped once the tables are verified to exist, so a failed migration is
+	 * retried on the next run instead of being recorded as complete.
 	 *
-	 * @return void
+	 * @return bool True when all required tables exist, false otherwise.
 	 */
 	public static function create_tables() {
 		global $wpdb;
@@ -107,6 +109,7 @@ class WTSA_Database {
 			is_fixed TINYINT(1) NOT NULL DEFAULT 0,
 			fixed_at DATETIME NULL,
 			ignored TINYINT(1) NOT NULL DEFAULT 0,
+			fix_active TINYINT(1) NOT NULL DEFAULT 0,
 			created_at DATETIME NOT NULL,
 			PRIMARY KEY (id),
 			KEY scan_id (scan_id),
@@ -115,7 +118,8 @@ class WTSA_Database {
 			KEY checker (checker),
 			KEY issue_type (issue_type),
 			KEY severity (severity),
-			KEY is_fixed (is_fixed)
+			KEY is_fixed (is_fixed),
+			KEY fix_active (fix_active)
 		) {$charset_collate};";
 
 		// Backups table (for auto-fix undo functionality).
@@ -161,6 +165,22 @@ class WTSA_Database {
 			KEY created_at (created_at)
 		) {$charset_collate};";
 
+		// Backup rows table (row-level backups for destructive database cleanups).
+		// Stores the original rows deleted by cleanup fixers so those fixes can
+		// be reverted. Row data expires after 30 days (shorter than the parent
+		// backup record, which keeps its metadata for 90 days).
+		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_backup_rows (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			backup_id BIGINT(20) UNSIGNED NOT NULL,
+			object_type VARCHAR(32) NOT NULL,
+			object_data LONGTEXT NOT NULL,
+			created_at DATETIME NOT NULL,
+			expires_at DATETIME NOT NULL,
+			PRIMARY KEY (id),
+			KEY backup_id (backup_id),
+			KEY expires_at (expires_at)
+		) {$charset_collate};";
+
 		// Applied fixes table (tracks state of all applied fixes).
 		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_applied_fixes (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -179,13 +199,108 @@ class WTSA_Database {
 			KEY applied_at (applied_at)
 		) {$charset_collate};";
 
+		// Issue history (3.3, DB version 6): one row per URL + issue type,
+		// when it was first and last detected, written at scan completion.
+		// Created in every build so the schema never depends on the build.
+		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_issue_history (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			url_hash VARCHAR(32) NOT NULL,
+			issue_type VARCHAR(50) NOT NULL,
+			url VARCHAR(2048) NOT NULL DEFAULT '',
+			first_seen_at DATETIME NOT NULL,
+			last_seen_at DATETIME NOT NULL,
+			first_scan_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			last_scan_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			PRIMARY KEY (id),
+			UNIQUE KEY issue_key (url_hash,issue_type),
+			KEY issue_type (issue_type),
+			KEY last_scan_id (last_scan_id)
+		) {$charset_collate};";
+
+		// 404 log (3.4, DB version 7): one row per normalised path that
+		// answered 404 to a visit, written by WTSA_404_Monitor on visitor
+		// requests. path is percent-encoded ASCII; times are UTC. No IP
+		// address or user agent is stored: visitor_hash is a daily-salted
+		// hash kept only until a second visitor is seen (see the class).
+		// status: 0 open, 1 ignored, 2 redirect created.
+		$sql[] = "CREATE TABLE {$wpdb->prefix}wtsa_404_log (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			path_hash VARCHAR(32) NOT NULL,
+			path VARCHAR(512) NOT NULL,
+			referer_host VARCHAR(191) NOT NULL DEFAULT '',
+			ua_class VARCHAR(10) NOT NULL DEFAULT 'bot',
+			first_seen DATETIME NOT NULL,
+			last_seen DATETIME NOT NULL,
+			hits INT UNSIGNED NOT NULL DEFAULT 0,
+			human_hits INT UNSIGNED NOT NULL DEFAULT 0,
+			visitors TINYINT UNSIGNED NOT NULL DEFAULT 0,
+			visitor_hash VARCHAR(16) NOT NULL DEFAULT '',
+			status TINYINT UNSIGNED NOT NULL DEFAULT 0,
+			PRIMARY KEY (id),
+			UNIQUE KEY path_hash (path_hash),
+			KEY last_seen (last_seen),
+			KEY status (status)
+		) {$charset_collate};";
+
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
 		foreach ( $sql as $query ) {
 			dbDelta( $query );
 		}
 
+		// dbDelta() fails silently when the database user lacks CREATE
+		// privileges. Recording the new DB version anyway would stop the
+		// migration from ever running again - and a missing wtsa_backup_rows
+		// table means every row-level backup fails, which silently degrades the
+		// destructive cleanup fixers to permanent deletion. So verify first.
+		$required = array(
+			$wpdb->prefix . 'wtsa_scans',
+			$wpdb->prefix . 'wtsa_issues',
+			$wpdb->prefix . 'wtsa_backups',
+			$wpdb->prefix . 'wtsa_backup_rows',
+			$wpdb->prefix . 'wtsa_full_backups',
+			$wpdb->prefix . 'wtsa_applied_fixes',
+			$wpdb->prefix . 'wtsa_issue_history',
+			$wpdb->prefix . 'wtsa_404_log',
+		);
+
+		$missing = array();
+
+		foreach ( $required as $table ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, PluginCheck.Security.DirectDB.UnescapedDBParameter
+			$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+
+			if ( $found !== $table ) {
+				$missing[] = $table;
+			}
+		}
+
+		if ( ! empty( $missing ) ) {
+			$context = array(
+				'missing'  => $missing,
+				'db_error' => $wpdb->last_error,
+			);
+
+			if ( class_exists( 'WTSA_Logger' ) ) {
+				$logger = new WTSA_Logger();
+				$logger->error( 'Database tables could not be created - the plugin will retry on the next load.', $context );
+			}
+
+			if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+				error_log( 'WTSA Database: tables could not be created ' . wp_json_encode( $context ) );
+			}
+
+			update_option( 'wtsa_db_tables_missing', $missing, false );
+
+			return false;
+		}
+
+		delete_option( 'wtsa_db_tables_missing' );
+
 		update_option( 'wtsa_db_version', WTSA_DB_VERSION );
+
+		return true;
 	}
 
 	/**
@@ -202,8 +317,11 @@ class WTSA_Database {
 			$wpdb->prefix . 'wtsa_scans',
 			$wpdb->prefix . 'wtsa_issues',
 			$wpdb->prefix . 'wtsa_backups',
+			$wpdb->prefix . 'wtsa_backup_rows',
 			$wpdb->prefix . 'wtsa_full_backups',
 			$wpdb->prefix . 'wtsa_applied_fixes',
+			$wpdb->prefix . 'wtsa_404_log',
+			$wpdb->prefix . 'wtsa_issue_history',
 			$wpdb->prefix . 'wtsa_redirects',
 			$wpdb->prefix . 'wtsa_meta',
 		);
@@ -214,6 +332,21 @@ class WTSA_Database {
 		}
 
 		delete_option( 'wtsa_db_version' );
+		delete_option( 'wtsa_db_tables_missing' );
+
+		// Scan-derived caches describe scans that no longer exist (3.3).
+		delete_option( 'wtsa_intlink_cache' );
+		delete_option( 'wtsa_extlink_cache' );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
+				$wpdb->esc_like( 'wtsa_lgc_' ) . '%',
+				$wpdb->esc_like( '_transient_wtsa_meta_state_' ) . '%',
+				$wpdb->esc_like( '_transient_timeout_wtsa_meta_state_' ) . '%'
+			)
+		);
 	}
 
 	// =========================================================================
@@ -435,9 +568,71 @@ class WTSA_Database {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$wpdb->delete( $this->issues_table, array( 'scan_id' => $id ), array( '%d' ) );
 
+		// Clean up per-scan scanner state (failed URL tracking).
+		delete_option( 'wtsa_failed_urls_' . $id );
+		delete_transient( 'wtsa_failed_urls_' . $id );
+		delete_transient( 'wtsa_problem_url_' . $id );
+
+		// Per-scan checker state (3.2): the scanner has no end-of-scan hook, so
+		// these carry state across batches and are keyed by scan ID. They expire
+		// on their own, but a deleted scan should not leave them behind.
+		delete_transient( 'wtsa_scan_failures_' . $id );
+		delete_transient( 'wtsa_link_graph_' . $id );
+
+		// Scanner state added in 3.3 (in-flight URL, resumable site-wide pass,
+		// checker failures).
+		delete_transient( 'wtsa_scan_inflight_' . $id );
+		delete_transient( 'wtsa_sitewide_state_' . $id );
+		delete_transient( 'wtsa_checker_failures_' . $id );
+
+		// Checker state added in 3.3 that finalize() normally consumes; a
+		// scan deleted (or cancelled) before finalize leaves it behind.
+		self::delete_scan_checker_state( (int) $id );
+
 		// Delete scan.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		return false !== $wpdb->delete( $this->scans_table, array( 'id' => $id ), array( '%d' ) );
+	}
+
+	/**
+	 * Delete the per-scan state checkers persist between batches (3.3).
+	 *
+	 * - meta: finalize state transient wtsa_meta_state_<scan>;
+	 * - links: link-graph chunks wtsa_lgc_<scan>_<random> (options, autoload
+	 *   off) and the internal-link status cache wtsa_intlink_cache when it
+	 *   belongs to this scan.
+	 *
+	 * The cross-scan caches (wtsa_extlink_cache, theme-hygiene and email DNS
+	 * transients, wtsa_last_* bookkeeping) are not scan data and stay; they
+	 * expire on their own and uninstall.php removes them.
+	 *
+	 * @since 3.3.0
+	 *
+	 * @param int $id Scan ID.
+	 * @return void
+	 */
+	private static function delete_scan_checker_state( $id ) {
+		global $wpdb;
+
+		delete_transient( 'wtsa_meta_state_' . $id );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+		$chunks = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s",
+				$wpdb->esc_like( 'wtsa_lgc_' . $id . '_' ) . '%'
+			)
+		);
+
+		foreach ( (array) $chunks as $chunk ) {
+			delete_option( $chunk );
+		}
+
+		$status_cache = get_option( 'wtsa_intlink_cache', false );
+
+		if ( is_array( $status_cache ) && isset( $status_cache['scan_id'] ) && (int) $status_cache['scan_id'] === $id ) {
+			delete_option( 'wtsa_intlink_cache' );
+		}
 	}
 
 	// =========================================================================
@@ -446,6 +641,24 @@ class WTSA_Database {
 
 	/**
 	 * Save multiple issues (batch insert).
+	 *
+	 * Deduplication within a scan (an issue already stored is skipped):
+	 *
+	 * - page-specific issues: scan + URL + issue type;
+	 * - site-wide issues (WTSA_Issue_Classifier::is_site_wide(), given the
+	 *   issue itself): scan + issue type, whatever the URL;
+	 * - in both cases, when the issue sets details['dedupe_key'], that key is
+	 *   part of the identity too: two images with alt_is_filename on one page
+	 *   are two issues, the same image reported twice is one.
+	 *
+	 * Per-issue overrides from create_issue() ('fix_type', 'severity') are
+	 * already merged into the issue and are stored as given. 'fix_active'
+	 * (set by WTSA_Scanner::filter_fixed_issues()) fills the fix_active
+	 * column: the issue is still detected although a claiming fix is active.
+	 *
+	 * The ignore state carries over from earlier scans with the same identity
+	 * (URL + type for page issues, type for site-wide ones, plus the dedupe
+	 * key when there is one).
 	 *
 	 * @param int   $scan_id Scan ID.
 	 * @param array $issues  Array of issue data.
@@ -462,20 +675,56 @@ class WTSA_Database {
 		$now      = wtsa_current_time();
 
 		foreach ( $issues as $issue ) {
+			if ( ! is_array( $issue ) || empty( $issue['issue_type'] ) || empty( $issue['url'] ) ) {
+				continue;
+			}
+
 			$url_hash   = wtsa_url_hash( $issue['url'] );
 			$issue_type = $issue['issue_type'];
+			$details    = ( isset( $issue['details'] ) && is_array( $issue['details'] ) ) ? $issue['details'] : null;
 
-			// For site-wide issues, only check by scan_id + issue_type (ignore URL).
-			// This prevents duplicates when the same issue is reported for multiple URLs.
-			$is_site_wide = WTSA_Issue_Classifier::is_site_wide( $issue_type );
+			$dedupe_key = ( is_array( $details ) && isset( $details['dedupe_key'] ) && is_scalar( $details['dedupe_key'] ) && '' !== (string) $details['dedupe_key'] )
+				? (string) $details['dedupe_key']
+				: '';
+
+			// A LIKE fragment that matches the key as wp_json_encode() wrote it.
+			$key_like = '' !== $dedupe_key
+				? '%' . $wpdb->esc_like( '"dedupe_key":' . wp_json_encode( $dedupe_key ) ) . '%'
+				: '';
+
+			$is_site_wide = WTSA_Issue_Classifier::is_site_wide( $issue_type, $issue );
 
 			if ( $is_site_wide ) {
+				// Site-wide: scan + type (+ key), the URL does not matter.
+				if ( '' !== $key_like ) {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+					$exists = $wpdb->get_var(
+						$wpdb->prepare(
+							"SELECT id FROM {$this->issues_table} WHERE scan_id = %d AND issue_type = %s AND details LIKE %s LIMIT 1",
+							$scan_id,
+							$issue_type,
+							$key_like
+						)
+					);
+				} else {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+					$exists = $wpdb->get_var(
+						$wpdb->prepare(
+							"SELECT id FROM {$this->issues_table} WHERE scan_id = %d AND issue_type = %s LIMIT 1",
+							$scan_id,
+							$issue_type
+						)
+					);
+				}
+			} elseif ( '' !== $key_like ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
 				$exists = $wpdb->get_var(
 					$wpdb->prepare(
-						"SELECT id FROM {$this->issues_table} WHERE scan_id = %d AND issue_type = %s LIMIT 1",
+						"SELECT id FROM {$this->issues_table} WHERE scan_id = %d AND url_hash = %s AND issue_type = %s AND details LIKE %s LIMIT 1",
 						$scan_id,
-						$issue_type
+						$url_hash,
+						$issue_type,
+						$key_like
 					)
 				);
 			} else {
@@ -498,25 +747,20 @@ class WTSA_Database {
 
 			// Check if this issue was previously ignored (across ANY scan).
 			// This preserves ignore status across scans.
-			$previously_ignored = 0;
-			if ( $is_site_wide ) {
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
-				$previously_ignored = (int) $wpdb->get_var(
-					$wpdb->prepare(
-						"SELECT ignored FROM {$this->issues_table} WHERE issue_type = %s AND ignored = 1 LIMIT 1",
-						$issue_type
-					)
-				);
-			} else {
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
-				$previously_ignored = (int) $wpdb->get_var(
-					$wpdb->prepare(
-						"SELECT ignored FROM {$this->issues_table} WHERE url_hash = %s AND issue_type = %s AND ignored = 1 LIMIT 1",
-						$url_hash,
-						$issue_type
-					)
-				);
+			$ignore_sql    = $is_site_wide
+				? "SELECT ignored FROM {$this->issues_table} WHERE issue_type = %s AND ignored = 1"
+				: "SELECT ignored FROM {$this->issues_table} WHERE url_hash = %s AND issue_type = %s AND ignored = 1";
+			$ignore_params = $is_site_wide ? array( $issue_type ) : array( $url_hash, $issue_type );
+
+			if ( '' !== $key_like ) {
+				$ignore_sql     .= ' AND details LIKE %s';
+				$ignore_params[] = $key_like;
 			}
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+			$previously_ignored = (int) $wpdb->get_var( $wpdb->prepare( $ignore_sql . ' LIMIT 1', $ignore_params ) );
+
+			$fix_active = ! empty( $issue['fix_active'] ) || ( is_array( $details ) && ! empty( $details['fix_active'] ) );
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			$result = $wpdb->insert(
@@ -526,17 +770,18 @@ class WTSA_Database {
 					'url'         => $issue['url'],
 					'url_hash'    => $url_hash,
 					'post_id'     => isset( $issue['post_id'] ) ? $issue['post_id'] : null,
-					'checker'     => $issue['checker'],
+					'checker'     => isset( $issue['checker'] ) ? $issue['checker'] : '',
 					'issue_type'  => $issue_type,
-					'severity'    => $issue['severity'],
-					'fix_type'    => $issue['fix_type'],
-					'title'       => $issue['title'],
+					'severity'    => isset( $issue['severity'] ) ? $issue['severity'] : 'warning',
+					'fix_type'    => isset( $issue['fix_type'] ) ? $issue['fix_type'] : 'guided',
+					'title'       => isset( $issue['title'] ) ? $issue['title'] : $issue_type,
 					'description' => isset( $issue['description'] ) ? $issue['description'] : '',
-					'details'     => isset( $issue['details'] ) ? wp_json_encode( $issue['details'] ) : null,
+					'details'     => null !== $details ? wp_json_encode( $details ) : null,
 					'ignored'     => $previously_ignored,
+					'fix_active'  => $fix_active ? 1 : 0,
 					'created_at'  => $now,
 				),
-				array( '%d', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s' )
+				array( '%d', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s' )
 			);
 
 			if ( $result ) {
@@ -545,6 +790,100 @@ class WTSA_Database {
 		}
 
 		return $inserted;
+	}
+
+	/**
+	 * Every stored issue of one type in one scan (for the collapse pass).
+	 *
+	 * @since 3.3.0
+	 *
+	 * @param int    $scan_id    Scan ID.
+	 * @param string $issue_type Issue type.
+	 * @param int    $limit      Safety cap on rows read.
+	 * @return array Rows with details decoded.
+	 */
+	public function get_scan_issues_by_type( $scan_id, $issue_type, $limit = 20000 ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT * FROM {$this->issues_table} WHERE scan_id = %d AND issue_type = %s ORDER BY id ASC LIMIT %d",
+				(int) $scan_id,
+				$issue_type,
+				(int) $limit
+			),
+			ARRAY_A
+		);
+
+		// Iterate $rows itself: a by-reference foreach over "(array) $rows"
+		// walks a temporary copy, which left details undecoded (string or
+		// NULL) and made the collapse pass throw on array_diff_key().
+		$rows = is_array( $rows ) ? $rows : array();
+
+		foreach ( $rows as &$row ) {
+			$row['details'] = ! empty( $row['details'] ) ? json_decode( $row['details'], true ) : array();
+
+			if ( ! is_array( $row['details'] ) ) {
+				$row['details'] = array();
+			}
+		}
+		unset( $row );
+
+		return $rows;
+	}
+
+	/**
+	 * Delete issues by ID (for the collapse pass).
+	 *
+	 * @since 3.3.0
+	 *
+	 * @param int   $scan_id Scan ID (the IDs must belong to it).
+	 * @param array $ids     Issue IDs.
+	 * @return int Number of deleted rows.
+	 */
+	public function delete_issues( $scan_id, $ids ) {
+		global $wpdb;
+
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', (array) $ids ) ) ) );
+
+		if ( empty( $ids ) ) {
+			return 0;
+		}
+
+		$deleted = 0;
+
+		foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+			$result = $wpdb->query(
+				$wpdb->prepare(
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					"DELETE FROM {$this->issues_table} WHERE scan_id = %d AND id IN ({$placeholders})",
+					array_merge( array( (int) $scan_id ), $chunk )
+				)
+			);
+
+			if ( false !== $result ) {
+				$deleted += (int) $result;
+			}
+		}
+
+		return $deleted;
+	}
+
+	/**
+	 * LIKE pattern for issues the scanner flagged site-wide.
+	 *
+	 * wp_json_encode() writes the flag as "site_wide":true.
+	 *
+	 * @return string
+	 */
+	private static function site_wide_like() {
+		global $wpdb;
+
+		return '%' . $wpdb->esc_like( '"site_wide":true' ) . '%';
 	}
 
 	/**
@@ -565,6 +904,7 @@ class WTSA_Database {
 			'fix_type'   => '',
 			'is_fixed'   => '',
 			'ignored'    => '',
+			'fix_active' => '', // '' = any, 0/1 = filter (3.3).
 			'search'     => '',
 			'orderby'    => 'severity',
 			'order'      => 'ASC',
@@ -596,6 +936,10 @@ class WTSA_Database {
 
 		if ( '' !== $args['ignored'] ) {
 			$where .= $wpdb->prepare( ' AND ignored = %d', (int) $args['ignored'] );
+		}
+
+		if ( '' !== $args['fix_active'] && null !== $args['fix_active'] ) {
+			$where .= $wpdb->prepare( ' AND fix_active = %d', (int) $args['fix_active'] );
 		}
 
 		if ( $args['search'] ) {
@@ -949,30 +1293,47 @@ class WTSA_Database {
 			return array();
 		}
 
+		// Build WHERE clause and matching parameter list in lockstep so
+		// placeholders and arguments always line up in a single prepare().
 		$placeholders = implode( ',', array_fill( 0, count( $site_wide_types ), '%s' ) );
 
-		$where = $wpdb->prepare( "scan_id = %d", $scan_id );
-		$where .= " AND issue_type IN ({$placeholders})";
+		// Type-level site-wide slugs, plus single issues the scanner flagged
+		// site-wide (check_site_wide() output at home_url() and collapsed
+		// template facts carry details "site_wide":true).
+		$where  = "scan_id = %d AND ( issue_type IN ({$placeholders}) OR details LIKE %s )";
+		$params = array_merge( array( (int) $scan_id ), array_values( $site_wide_types ), array( self::site_wide_like() ) );
 
 		// Handle status filters.
 		if ( isset( $args['is_fixed'] ) && '' !== $args['is_fixed'] ) {
-			$where .= $wpdb->prepare( ' AND is_fixed = %d', (int) $args['is_fixed'] );
+			$where   .= ' AND is_fixed = %d';
+			$params[] = (int) $args['is_fixed'];
 		} elseif ( isset( $args['ignored'] ) && '' !== $args['ignored'] ) {
-			$where .= $wpdb->prepare( ' AND ignored = %d', (int) $args['ignored'] );
+			$where   .= ' AND ignored = %d';
+			$params[] = (int) $args['ignored'];
 		} else {
 			$where .= ' AND is_fixed = 0 AND ignored = 0';
 		}
 
-		// Add filters.
-		if ( ! empty( $args['checker'] ) ) {
-			$where .= $wpdb->prepare( ' AND checker = %s', $args['checker'] );
-		}
-		if ( ! empty( $args['severity'] ) ) {
-			$where .= $wpdb->prepare( ' AND severity = %s', $args['severity'] );
+		if ( isset( $args['fix_active'] ) && '' !== $args['fix_active'] && null !== $args['fix_active'] ) {
+			$where   .= ' AND fix_active = %d';
+			$params[] = (int) $args['fix_active'];
 		}
 
-		// Build query with placeholders.
-		$query_args = array_merge( array( $scan_id ), $site_wide_types );
+		// Add filters.
+		if ( ! empty( $args['checker'] ) ) {
+			$where   .= ' AND checker = %s';
+			$params[] = $args['checker'];
+		}
+		if ( ! empty( $args['severity'] ) ) {
+			$where   .= ' AND severity = %s';
+			$params[] = $args['severity'];
+		}
+		if ( ! empty( $args['search'] ) ) {
+			$like     = '%' . $wpdb->esc_like( $args['search'] ) . '%';
+			$where   .= ' AND (url LIKE %s OR title LIKE %s)';
+			$params[] = $like;
+			$params[] = $like;
+		}
 
 		// Get unique site-wide issues (one per type).
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -993,7 +1354,7 @@ class WTSA_Database {
 				WHERE {$where}
 				GROUP BY issue_type, checker, title, severity, fix_type
 				ORDER BY FIELD(severity, 'critical', 'warning', 'notice'), title ASC",
-				...$query_args
+				$params
 			),
 			ARRAY_A
 		);
@@ -1056,10 +1417,17 @@ class WTSA_Database {
 			$where .= $wpdb->prepare( ' AND (url LIKE %s OR title LIKE %s)', $like, $like );
 		}
 
-		// Exclude site-wide issues.
+		// Exclude site-wide issues (type-level, and single issues the scanner
+		// flagged site-wide - see get_site_wide_issues()).
 		if ( ! empty( $site_wide_types ) ) {
 			$placeholders = implode( ',', array_fill( 0, count( $site_wide_types ), '%s' ) );
 			$where .= $wpdb->prepare( " AND issue_type NOT IN ({$placeholders})", ...$site_wide_types );
+		}
+
+		$where .= $wpdb->prepare( ' AND ( details IS NULL OR details NOT LIKE %s )', self::site_wide_like() );
+
+		if ( isset( $args['fix_active'] ) && '' !== $args['fix_active'] && null !== $args['fix_active'] ) {
+			$where .= $wpdb->prepare( ' AND fix_active = %d', (int) $args['fix_active'] );
 		}
 
 		// Handle status filters.
@@ -1243,6 +1611,43 @@ class WTSA_Database {
 	}
 
 	/**
+	 * Refresh a stored issue with a fresh detection of the same issue.
+	 *
+	 * Used by WTSA_Scanner::rescan_url(): when a re-check finds the issue
+	 * again, its details, severity, fix type, description and fix_active flag
+	 * are brought up to date so the row does not show stale counts or URLs.
+	 * Ignore/resolved state and created_at are left alone.
+	 *
+	 * @since 3.3.0
+	 *
+	 * @param int   $id    Issue ID.
+	 * @param array $issue Fresh issue array (as produced by the checkers).
+	 * @return bool True on success.
+	 */
+	public function refresh_issue( $id, $issue ) {
+		global $wpdb;
+
+		$details    = isset( $issue['details'] ) && is_array( $issue['details'] ) ? $issue['details'] : null;
+		$fix_active = ! empty( $issue['fix_active'] ) || ( is_array( $details ) && ! empty( $details['fix_active'] ) );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+		return false !== $wpdb->update(
+			$this->issues_table,
+			array(
+				'severity'    => isset( $issue['severity'] ) ? $issue['severity'] : 'warning',
+				'fix_type'    => isset( $issue['fix_type'] ) ? $issue['fix_type'] : 'guided',
+				'title'       => isset( $issue['title'] ) ? $issue['title'] : '',
+				'description' => isset( $issue['description'] ) ? $issue['description'] : '',
+				'details'     => null !== $details ? wp_json_encode( $details ) : null,
+				'fix_active'  => $fix_active ? 1 : 0,
+			),
+			array( 'id' => (int) $id ),
+			array( '%s', '%s', '%s', '%s', '%s', '%d' ),
+			array( '%d' )
+		);
+	}
+
+	/**
 	 * Mark issue as unfixed.
 	 *
 	 * @param int $id Issue ID.
@@ -1293,13 +1698,46 @@ class WTSA_Database {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
-		return false !== $wpdb->update(
+		$row = $wpdb->get_row(
+			$wpdb->prepare( "SELECT url_hash, issue_type, details FROM {$this->issues_table} WHERE id = %d", $id ),
+			ARRAY_A
+		);
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+		$done = false !== $wpdb->update(
 			$this->issues_table,
 			array( 'ignored' => 0 ),
 			array( 'id' => $id ),
 			array( '%d' ),
 			array( '%d' )
 		);
+
+		// save_issues() inherits ignored=1 from ANY older row with the same
+		// key, so the older copies must be cleared too or the next scan
+		// would bring the issue back as ignored.
+		if ( $done && $row ) {
+			$details    = is_string( $row['details'] ) ? json_decode( $row['details'], true ) : null;
+			$dedupe_key = ( is_array( $details ) && isset( $details['dedupe_key'] ) && is_scalar( $details['dedupe_key'] ) && '' !== (string) $details['dedupe_key'] )
+				? (string) $details['dedupe_key']
+				: '';
+			$site_wide  = class_exists( 'WTSA_Issue_Classifier' )
+				&& WTSA_Issue_Classifier::is_site_wide( $row['issue_type'], array( 'issue_type' => $row['issue_type'], 'details' => is_array( $details ) ? $details : array() ) );
+
+			$sql    = $site_wide
+				? "UPDATE {$this->issues_table} SET ignored = 0 WHERE issue_type = %s AND ignored = 1"
+				: "UPDATE {$this->issues_table} SET ignored = 0 WHERE url_hash = %s AND issue_type = %s AND ignored = 1";
+			$params = $site_wide ? array( $row['issue_type'] ) : array( $row['url_hash'], $row['issue_type'] );
+
+			if ( '' !== $dedupe_key ) {
+				$sql     .= ' AND details LIKE %s';
+				$params[] = '%' . $wpdb->esc_like( '"dedupe_key":' . wp_json_encode( $dedupe_key ) ) . '%';
+			}
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+			$wpdb->query( $wpdb->prepare( $sql, $params ) );
+		}
+
+		return $done;
 	}
 
 	/**
@@ -1473,165 +1911,11 @@ class WTSA_Database {
 		return $items;
 	}
 
-	// =========================================================================
-	// BACKUPS CRUD
-	// =========================================================================
-
-	/**
-	 * Create a backup record.
-	 *
-	 * @param array $data Backup data.
-	 * @return int Backup ID.
-	 */
-	public function create_backup( $data ) {
-		global $wpdb;
-
-		$defaults = array(
-			'issue_id'     => null,
-			'fixer'        => '',
-			'backup_type'  => 'option',
-			'backup_key'   => '',
-			'backup_value' => '',
-			'expires_at'   => null,
-		);
-
-		$data = wp_parse_args( $data, $defaults );
-
-		// Set default expiration (90 days).
-		if ( empty( $data['expires_at'] ) ) {
-			$data['expires_at'] = gmdate( 'Y-m-d H:i:s', strtotime( '+90 days' ) );
-		}
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$wpdb->insert(
-			$this->backups_table,
-			array(
-				'issue_id'     => $data['issue_id'],
-				'fixer'        => $data['fixer'],
-				'backup_type'  => $data['backup_type'],
-				'backup_key'   => $data['backup_key'],
-				'backup_value' => maybe_serialize( $data['backup_value'] ),
-				'expires_at'   => $data['expires_at'],
-				'created_at'   => wtsa_current_time(),
-			),
-			array( '%d', '%s', '%s', '%s', '%s', '%s', '%s' )
-		);
-
-		return $wpdb->insert_id;
-	}
-
-	/**
-	 * Get a backup by ID.
-	 *
-	 * @param int $id Backup ID.
-	 * @return array|null Backup data or null if not found.
-	 */
-	public function get_backup( $id ) {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$row = $wpdb->get_row(
-			$wpdb->prepare(
-				"SELECT * FROM {$this->backups_table} WHERE id = %d",
-				$id
-			),
-			ARRAY_A
-		);
-
-		if ( $row && ! empty( $row['backup_value'] ) ) {
-			$row['backup_value'] = maybe_unserialize( $row['backup_value'] );
-		}
-
-		return $row;
-	}
-
-	/**
-	 * Get active (non-reverted) backups.
-	 *
-	 * @param array $args Query arguments.
-	 * @return array Array of backups.
-	 */
-	public function get_active_backups( $args = array() ) {
-		global $wpdb;
-
-		$defaults = array(
-			'fixer'    => '',
-			'per_page' => 50,
-			'page'     => 1,
-		);
-
-		$args = wp_parse_args( $args, $defaults );
-
-		$where = 'is_reverted = 0';
-
-		if ( ! empty( $args['fixer'] ) ) {
-			$where .= $wpdb->prepare( ' AND fixer = %s', $args['fixer'] );
-		}
-
-		$offset = ( $args['page'] - 1 ) * $args['per_page'];
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$items = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT * FROM {$this->backups_table} WHERE {$where} ORDER BY created_at DESC LIMIT %d OFFSET %d",
-				$args['per_page'],
-				$offset
-			),
-			ARRAY_A
-		);
-
-		// Unserialize backup values.
-		foreach ( $items as &$item ) {
-			if ( ! empty( $item['backup_value'] ) ) {
-				$item['backup_value'] = maybe_unserialize( $item['backup_value'] );
-			}
-		}
-
-		return $items;
-	}
-
-	/**
-	 * Mark backup as reverted.
-	 *
-	 * @param int $id Backup ID.
-	 * @return bool True on success, false on failure.
-	 */
-	public function mark_backup_reverted( $id ) {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
-		return false !== $wpdb->update(
-			$this->backups_table,
-			array(
-				'is_reverted' => 1,
-				'reverted_at' => wtsa_current_time(),
-			),
-			array( 'id' => $id ),
-			array( '%d', '%s' ),
-			array( '%d' )
-		);
-	}
-
-	/**
-	 * Delete expired backups.
-	 *
-	 * @return int Number of backups deleted.
-	 */
-	public function cleanup_expired_backups() {
-		global $wpdb;
-
-		$now = wtsa_current_time();
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$deleted = $wpdb->query(
-			$wpdb->prepare(
-				"DELETE FROM {$this->backups_table} WHERE expires_at IS NOT NULL AND expires_at < %s",
-				$now
-			)
-		);
-
-		return (int) $deleted;
-	}
+	// NOTE: The old BACKUPS CRUD methods (create_backup, get_backup,
+	// get_active_backups, mark_backup_reverted, cleanup_expired_backups)
+	// were removed: they referenced columns that do not exist in the
+	// wtsa_backups schema and had zero callers. Fix backups are managed by
+	// WTSA_Backup_Manager.
 
 	// =========================================================================
 	// FULL BACKUPS CRUD (Site/Database/Theme/Plugin backups)
@@ -1871,6 +2155,28 @@ class WTSA_Database {
 		global $wpdb;
 
 		$cutoff = gmdate( 'Y-m-d H:i:s', strtotime( "-{$max_age_days} days" ) );
+
+		// Fetch old records first so backup files can be removed as well.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+		$old_backups = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT id, file_path FROM {$this->full_backups_table} WHERE created_at < %s",
+				$cutoff
+			),
+			ARRAY_A
+		);
+
+		if ( empty( $old_backups ) ) {
+			return 0;
+		}
+
+		foreach ( $old_backups as $backup ) {
+			// file_path is a file name inside wp-content/tsa-backups.
+			$path = ! empty( $backup['file_path'] ) ? WP_CONTENT_DIR . '/tsa-backups/' . basename( (string) $backup['file_path'] ) : '';
+			if ( '' !== $path && is_file( $path ) ) {
+				wp_delete_file( $path );
+			}
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$deleted = $wpdb->query(

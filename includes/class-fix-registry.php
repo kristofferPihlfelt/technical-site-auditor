@@ -123,16 +123,24 @@ class WTSA_Fix_Registry {
 			$this->fixer_to_issues[ $action_slug ] = $related_issues;
 
 			// Build issues → fixer mapping.
-			foreach ( $related_issues as $issue_type ) {
+			// Duplicate claims are resolved deterministically and without
+			// exceptions: the FIRST registered fixer wins (matching
+			// WTSA_Fixer_Manager). The duplicate is recorded so
+			// validate_mappings() reports it. (3.2 had one override -
+			// noindex_empty_product_cat taking empty_category_indexed when
+			// WooCommerce was active. It handed blog categories to the product
+			// fixer; since 3.3 the WooCommerce checker emits its own
+			// wc_empty_category_indexed instead.)
+			foreach ( (array) $related_issues as $issue_type ) {
 				if ( isset( $this->issue_to_fixer[ $issue_type ] ) ) {
-					// Multiple fixers claim the same issue type - log warning.
-					$existing = $this->issue_to_fixer[ $issue_type ];
 					$this->validation_errors[] = sprintf(
-						'Issue type "%s" is claimed by both "%s" and "%s"',
+						'Duplicate claim: issue type "%s" is claimed by both "%s" and "%s" ("%s" wins, first registered)',
 						$issue_type,
-						$existing,
-						$action_slug
+						$this->issue_to_fixer[ $issue_type ],
+						$action_slug,
+						$this->issue_to_fixer[ $issue_type ]
 					);
+					continue;
 				}
 				$this->issue_to_fixer[ $issue_type ] = $action_slug;
 			}
@@ -141,8 +149,9 @@ class WTSA_Fix_Registry {
 		$this->is_built = true;
 
 		// Log validation errors if debug mode.
-		if ( ! empty( $this->validation_errors ) && defined( 'WTSA_DEBUG' ) && WTSA_DEBUG ) {
+		if ( ! empty( $this->validation_errors ) && ( ( defined( 'WTSA_DEBUG' ) && WTSA_DEBUG ) || ( defined( 'WP_DEBUG' ) && WP_DEBUG ) ) ) {
 			foreach ( $this->validation_errors as $error ) {
+				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 				error_log( 'WTSA Fix Registry Warning: ' . $error );
 			}
 		}
@@ -196,15 +205,26 @@ class WTSA_Fix_Registry {
 	/**
 	 * Get a fixer by its action slug.
 	 *
-	 * @param string $action_slug Fixer action slug.
+	 * Legacy slugs resolve too, so a stored reference written before a slug was
+	 * canonicalised still finds its fixer.
+	 *
+	 * @param string $action_slug Fixer action slug, canonical or legacy.
 	 * @return WTSA_Fixer_Base|null Fixer instance or null.
 	 */
 	public function get_fixer( $action_slug ) {
 		$this->ensure_built();
 
-		return isset( $this->fixer_instances[ $action_slug ] )
-			? $this->fixer_instances[ $action_slug ]
-			: null;
+		if ( isset( $this->fixer_instances[ $action_slug ] ) ) {
+			return $this->fixer_instances[ $action_slug ];
+		}
+
+		foreach ( $this->fixer_instances as $fixer ) {
+			if ( in_array( $action_slug, $fixer->get_legacy_actions(), true ) ) {
+				return $fixer;
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -292,9 +312,20 @@ class WTSA_Fix_Registry {
 	/**
 	 * Validate all mappings and return any errors.
 	 *
-	 * This checks:
-	 * - All issue types referenced in checkers have a fixer
-	 * - All fixers' related issues exist in checkers
+	 * Reports, as human-readable strings:
+	 *
+	 * - duplicate claims (two fixers claim the same issue slug; the first
+	 *   registered one wins - recorded during build()),
+	 * - claims on slugs that no registered checker defines (dead claims:
+	 *   the fixer can never be offered for them),
+	 * - auto definitions that no fixer claims (the Fix button can never
+	 *   resolve, whatever the definition's 'fixer' key says),
+	 * - auto definitions without a 'fixer' reference, or with one that does
+	 *   not exist or does not claim the slug back.
+	 *
+	 * The checker side comes from WTSA_Core::get_checkers() (all registered
+	 * checkers, enabled or not), so a checker that is switched off still
+	 * counts as defining its slugs.
 	 *
 	 * @return array Array of validation error messages.
 	 */
@@ -303,22 +334,46 @@ class WTSA_Fix_Registry {
 
 		$errors = $this->validation_errors;
 
-		// Get checker manager.
-		if ( ! class_exists( 'WTSA_Checker_Manager' ) ) {
+		// Checkers live on the core singleton (there is no separate checker
+		// manager class - referencing one here silently disabled this whole
+		// validation until 3.2).
+		if ( ! class_exists( 'WTSA_Core' ) ) {
 			return $errors;
 		}
 
-		$checker_manager = WTSA_Checker_Manager::instance();
-		$checkers        = $checker_manager->get_all_checkers();
+		$checkers = WTSA_Core::instance()->get_checkers();
+		$defined  = array();
 
-		// Check that all auto-fixable issues have a fixer.
 		foreach ( $checkers as $checker ) {
-			$issue_types = $checker->get_issue_types();
+			if ( ! is_object( $checker ) || ! method_exists( $checker, 'get_issue_definitions' ) ) {
+				continue;
+			}
+
+			// The complete catalogue, not just what this environment can
+			// report: environment-dependent checkers (page builders) would
+			// otherwise make every claim on their slugs look dead.
+			$issue_types = method_exists( $checker, 'get_all_issue_definitions' )
+				? $checker->get_all_issue_definitions()
+				: $checker->get_issue_definitions();
+
+			if ( ! is_array( $issue_types ) ) {
+				continue;
+			}
 
 			foreach ( $issue_types as $issue_slug => $issue_config ) {
+				$defined[ $issue_slug ] = true;
+
 				// Only check auto-fixable issues.
 				if ( ! isset( $issue_config['fix_type'] ) || 'auto' !== $issue_config['fix_type'] ) {
 					continue;
+				}
+
+				if ( ! isset( $this->issue_to_fixer[ $issue_slug ] ) ) {
+					$errors[] = sprintf(
+						'Unclaimed auto issue: "%s" in checker "%s" has fix_type=auto but no fixer claims it in get_related_issues()',
+						$issue_slug,
+						$checker->get_slug()
+					);
 				}
 
 				// Check if fixer reference is set.
@@ -344,8 +399,8 @@ class WTSA_Fix_Registry {
 				}
 
 				// Check if fixer claims this issue.
-				$fixer = $this->fixer_instances[ $fixer_slug ];
-				$related = $fixer->get_related_issues();
+				$fixer   = $this->fixer_instances[ $fixer_slug ];
+				$related = (array) $fixer->get_related_issues();
 
 				if ( ! in_array( $issue_slug, $related, true ) ) {
 					$errors[] = sprintf(
@@ -353,6 +408,22 @@ class WTSA_Fix_Registry {
 						$issue_slug,
 						$fixer_slug
 					);
+				}
+			}
+		}
+
+		// Claims on slugs nothing defines. Only meaningful when at least one
+		// checker was loaded - an empty checker list would flag every claim.
+		if ( ! empty( $defined ) ) {
+			foreach ( $this->fixer_to_issues as $action_slug => $claims ) {
+				foreach ( (array) $claims as $issue_slug ) {
+					if ( ! isset( $defined[ $issue_slug ] ) ) {
+						$errors[] = sprintf(
+							'Dead claim: fixer "%s" claims issue "%s", which no registered checker defines',
+							$action_slug,
+							$issue_slug
+						);
+					}
 				}
 			}
 		}

@@ -798,52 +798,17 @@ class WTSA_Integrations {
 	}
 
 	/**
-	 * Clear cache after a fix is applied.
+	 * Purge the page caches of the caching plugins that are present.
 	 *
-	 * @return void
+	 * Kept for back-compat; the single implementation is
+	 * wtsa_purge_page_caches(), which WTSA_Fixer_Manager calls after every
+	 * successful apply and undo.
+	 *
+	 * @deprecated 3.3.0 Use wtsa_purge_page_caches().
+	 *
+	 * @return string[] Names of the caches that were purged.
 	 */
 	public function clear_cache() {
-		$cache = $this->detected['cache'] ?? null;
-
-		switch ( $cache ) {
-			case 'wp-rocket':
-				if ( function_exists( 'rocket_clean_domain' ) ) {
-					rocket_clean_domain();
-				}
-				break;
-
-			case 'litespeed':
-				if ( class_exists( 'LiteSpeed_Cache_API' ) ) {
-					\LiteSpeed_Cache_API::purge_all();
-				}
-				break;
-
-			case 'w3-total-cache':
-				if ( function_exists( 'w3tc_flush_all' ) ) {
-					w3tc_flush_all();
-				}
-				break;
-
-			case 'wp-super-cache':
-				if ( function_exists( 'wp_cache_clear_cache' ) ) {
-					wp_cache_clear_cache();
-				}
-				break;
-
-			case 'wp-fastest-cache':
-				if ( function_exists( 'wpfc_clear_all_cache' ) ) {
-					wpfc_clear_all_cache();
-				}
-				break;
-
-			case 'autoptimize':
-				if ( class_exists( 'autoptimizeCache' ) ) {
-					\autoptimizeCache::clearall();
-				}
-				break;
-		}
-
-		// Also clear WP object cache if available.
-		wp_cache_flush();
+		return wtsa_purge_page_caches();
 	}
 }

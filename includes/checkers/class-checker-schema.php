@@ -45,60 +45,82 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 	public function get_issue_definitions() {
 		return array(
 			'missing_organization_schema' => array(
-				'title'       => __( 'Missing Organization schema', 'technical-site-auditor' ),
-				'description' => __( 'Site should have Organization or LocalBusiness schema for brand identity.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Organization schema helps Google understand your brand, display your logo in search results, and populate Knowledge Panels. Without it, Google may not correctly identify your business entity.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Configure Organization schema in your SEO plugin (Yoast → Search Appearance → Organizations, or Rank Math → Titles & Meta → Local SEO). Add your logo, name, and social profiles.', 'technical-site-auditor' ),
+				'title'       => __( 'Front page has no Organization or Person schema', 'technical-site-auditor' ),
+				'description' => __( 'The front page\'s structured data names no Organization (or subtype such as LocalBusiness or OnlineStore) and no Person, so search engines are not told who is behind the site.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Tell your SEO plugin who the site represents: Yoast SEO → Settings → Site representation (choose Organization or Person, add the name and logo); Rank Math → Titles & Meta → Local SEO (or Knowledge Graph) → Person or Organization; SEOPress → Titles & Metas → Home / Social Networks → Knowledge Graph; All in One SEO → Search Appearance → Global Settings → Knowledge Graph. Add the name, logo and social profiles. Without an SEO plugin, output an Organization (or Person) JSON-LD block on the front page from a child theme or a schema plugin. A local business should use the matching LocalBusiness subtype with address and opening hours.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'guided',
 			),
 			'missing_breadcrumb_schema'   => array(
 				'title'       => __( 'Missing BreadcrumbList schema', 'technical-site-auditor' ),
-				'description' => __( 'Pages should have breadcrumb schema for better navigation in search results.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Breadcrumb schema can appear in search results, showing users the page hierarchy (Home > Category > Post). This improves click-through rates by giving context before users click.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Enable breadcrumbs in your SEO plugin (Yoast → Search Appearance → Breadcrumbs → Enable). Your theme may need to call yoast_breadcrumb() or rank_math_the_breadcrumbs() to display them.', 'technical-site-auditor' ),
+				'description' => __( 'The page has no BreadcrumbList structured data. Google can use it to show the page\'s position in the site (Home › Category › Page) in desktop search results.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Most SEO plugins add BreadcrumbList schema to their graph automatically - Yoast SEO and Rank Math do so even when the visible breadcrumb trail is not shown; check that breadcrumbs are enabled (Yoast SEO → Settings → Advanced → Breadcrumbs; Rank Math → General Settings → Breadcrumbs; SEOPress → Titles & Metas / Breadcrumbs (Pro); All in One SEO → General Settings → Breadcrumbs). WooCommerce adds its own BreadcrumbList on shop pages. Re-test the page in Google\'s Rich Results Test.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'guided',
+				'collapse'    => true,
 			),
 			'schema_syntax_error'         => array(
 				'title'       => __( 'Schema JSON syntax error', 'technical-site-auditor' ),
-				'description' => __( 'JSON-LD markup has syntax errors and may not be parsed correctly.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Invalid JSON means search engines can\'t read your structured data at all. You get zero benefit from schema that doesn\'t parse. Google Search Console will show structured data errors.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Find the broken schema in your page source (search for "application/ld+json"). Check for missing commas, unclosed brackets, or unescaped quotes. Use Google\'s Rich Results Test to validate.', 'technical-site-auditor' ),
+				'description' => __( 'A JSON-LD block on the page is not valid JSON, so search engines ignore it completely.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'View the page source and search for application/ld+json to find the block; the details show the parser error. Typical causes are a trailing comma, an unescaped quote or line break inside a value, or HTML pasted into a custom schema field. Fix it where it is produced: the custom schema field of your SEO or schema plugin, a theme template, or a code snippet (build the JSON with wp_json_encode() instead of string concatenation). Validate the result with the Schema Markup Validator (validator.schema.org) or Google\'s Rich Results Test.', 'technical-site-auditor' ),
 				'severity'    => 'warning',
 				'fix_type'    => 'guided',
+				'collapse'    => true,
 			),
 			'schema_validation_error'     => array(
-				'title'       => __( 'Schema missing required fields', 'technical-site-auditor' ),
-				'description' => __( 'Schema is present but missing required or recommended fields.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Incomplete schema may not qualify for rich results. For example, Article schema needs headline, datePublished, and author to be eligible for article carousels and rich snippets.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Check Google\'s Rich Results Test for specific missing fields. Configure your SEO plugin to include all required properties. For custom schema, add the missing fields to your JSON-LD.', 'technical-site-auditor' ),
+				'title'       => __( 'Structured data is missing properties', 'technical-site-auditor' ),
+				'description' => __( 'A schema node is missing properties Google needs for a rich result (for example headline on an Article, name and address on a LocalBusiness, offers, review or aggregateRating on a Product), or recommended properties. The details say which are required and which are only recommended.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Check the details for the node type, the missing properties and the source that emits it (usually your SEO plugin, WooCommerce or the theme). 1) For SEO-plugin output, fill in the data the plugin builds the node from: post title and author for Article, the business name and address in the plugin\'s Local SEO or site representation settings for LocalBusiness. 2) For WooCommerce products, give the product a price so it gets an offer. 3) For custom JSON-LD, add the properties to the block. Then test the page in Google\'s Rich Results Test, which lists exactly which fields block the rich result. Organization nodes are only checked for name; address is optional for them.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'guided',
+				'collapse'    => true,
 			),
 			'missing_article_schema'      => array(
 				'title'       => __( 'Blog post missing Article schema', 'technical-site-auditor' ),
-				'description' => __( 'Blog posts should have Article or BlogPosting schema for rich results.', 'technical-site-auditor' ),
-				'why_matters' => __( 'Article schema enables rich results like Top Stories carousels, article badges, and enhanced snippets with publish dates. Posts without it miss out on these visibility opportunities.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Enable Article schema in your SEO plugin. Yoast and Rank Math add this automatically for posts. If using custom post types, configure them as "Article" in schema settings.', 'technical-site-auditor' ),
+				'description' => __( 'This post has no Article, BlogPosting or NewsArticle structured data, which Google uses to understand the headline, author, date and image of a post.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Yoast SEO, Rank Math, SEOPress and All in One SEO add Article schema to posts by default. If one is active, check the schema type for posts in its settings (Yoast SEO → Settings → Content types → Posts → Schema; Rank Math → Titles & Meta → Posts → Schema Type) and that the post is not set to "None" in its schema tab. Without an SEO plugin, install one or add BlogPosting JSON-LD to single posts from a child theme. Test with Google\'s Rich Results Test.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'guided',
+				'collapse'    => true,
 			),
 			'missing_faq_schema'          => array(
-				'title'       => __( 'FAQ content without FAQ schema', 'technical-site-auditor' ),
-				'description' => __( 'Pages with FAQ-style content could benefit from FAQPage schema.', 'technical-site-auditor' ),
-				'why_matters' => __( 'FAQ schema can display your questions directly in search results as expandable accordions. This dramatically increases your search result size and click-through rate.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Use an FAQ block plugin that adds schema automatically, or manually add FAQPage schema. Yoast\'s FAQ block and Rank Math\'s FAQ module handle this. Each Q&A needs Question and acceptedAnswer.', 'technical-site-auditor' ),
+				'title'       => __( 'FAQ content without FAQ schema (optional)', 'technical-site-auditor' ),
+				'description' => __( 'The page appears to contain a list of questions and answers (detected heuristically) but no FAQPage structured data. Google stopped showing FAQ rich results in Search in May 2026, so the markup no longer earns anything there; it is only worth adding for other search engines and AI assistants that read it. Optional.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Optional, and Google no longer rewards it. If you still want the markup, build the FAQ with a block that outputs FAQPage schema: the Yoast SEO FAQ block, the Rank Math FAQ block, or a dedicated FAQ plugin. Each question needs a Question node with an acceptedAnswer. Only mark up questions and answers that are visible on the page. If the detected elements are not an FAQ (for example an accordion of product details), ignore this issue.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'guided',
 			),
 			'missing_local_business'      => array(
 				'title'       => __( 'Contact page missing LocalBusiness schema', 'technical-site-auditor' ),
-				'description' => __( 'Contact or about pages could benefit from LocalBusiness schema.', 'technical-site-auditor' ),
-				'why_matters' => __( 'LocalBusiness schema helps your business appear in local search results, Google Maps, and Knowledge Panels. It\'s essential for any business with a physical location or service area.', 'technical-site-auditor' ),
-				'how_to_fix'  => __( 'Configure Local SEO in your SEO plugin. Add your business name, address, phone, hours, and geo coordinates. Yoast Local SEO (premium) or Rank Math Pro have dedicated local business modules.', 'technical-site-auditor' ),
+				'description' => __( 'This looks like a contact or about page (detected heuristically) and no Organization, LocalBusiness or Person structured data was found on it. Relevant for businesses with a physical location or service area.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'If the business has a location customers visit or a service area, add LocalBusiness schema (or a more specific subtype such as Restaurant, Dentist or Store) with name, address, phone and opening hours: Yoast Local SEO, Rank Math → Titles & Meta → Local SEO, SEOPress Pro → Local Business, or a schema plugin. Keep the name, address and phone identical to your Google Business Profile. An online-only business can ignore this issue - an Organization or Person on the site is enough.', 'technical-site-auditor' ),
 				'severity'    => 'notice',
 				'fix_type'    => 'guided',
+			),
+			'schema_duplicate_emission'   => array(
+				'title'       => __( 'Same schema type emitted by more than one source', 'technical-site-auditor' ),
+				'description' => __( 'The same schema type appears in two or more separate JSON-LD blocks on the page, typically an SEO plugin and WooCommerce, the theme or a page builder each printing their own. Search engines usually merge or pick one, but the copies can disagree.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'Keep one source per schema type. The details name the blocks and their likely source. Switch off the secondary output: most themes and page builders have a schema or structured data toggle; Yoast SEO and Rank Math have WooCommerce integrations that take over Product and BreadcrumbList; a plugin that adds schema you do not need can be configured or removed. Then confirm in Google\'s Rich Results Test that each entity appears once with the right values.', 'technical-site-auditor' ),
+				'severity'    => 'notice',
+				'fix_type'    => 'guided',
+				'collapse'    => true,
+			),
+			'schema_product_merchant_fields' => array(
+				'title'       => __( 'Product schema missing merchant listing fields', 'technical-site-auditor' ),
+				'description' => __( 'Product schema has no product identifier (gtin, or mpn together with brand), or an offer uses an invalid availability value or a price without priceCurrency.', 'technical-site-auditor' ),
+				'collapse'    => true,
+				'collapse_keys' => array( 'problem_set' ),
+				'how_to_fix'  => __( 'Fill in the identifiers on the products themselves: WooCommerce 9.2 and later has a GTIN, UPC, EAN or ISBN field in the product\'s Inventory tab, and WooCommerce includes it in its Product schema; add brand and MPN through your SEO plugin\'s WooCommerce/product schema settings or a product identifier plugin. For offer problems, output availability as a full schema.org URL (for example https://schema.org/InStock) and always include priceCurrency next to price - check the theme or plugin that builds the offer. Verify with Google\'s Rich Results Test.', 'technical-site-auditor' ),
+				'severity'    => 'notice',
+				'fix_type'    => 'guided',
+			),
+			'schema_broken_graph_refs'    => array(
+				'title'       => __( 'Broken @id references in schema graph', 'technical-site-auditor' ),
+				'description' => __( 'The JSON-LD @graph references node @ids (for example "#organization") that no node on the page defines.', 'technical-site-auditor' ),
+				'how_to_fix'  => __( 'A broken reference usually means part of the graph was switched off while other nodes still point to it: a theme or snippet filtering out the Organization or WebSite piece (look for wpseo_schema_* or rank_math/json_ld filters in the theme or a snippets plugin), or two plugins each printing half of the graph. Re-enable the missing piece in the SEO plugin (for example complete the site representation settings so the Organization node is printed), or remove the filter that strips it, then re-test with Google\'s Rich Results Test.', 'technical-site-auditor' ),
+				'severity'    => 'notice',
+				'fix_type'    => 'guided',
+				'collapse'    => true,
 			),
 		);
 	}
@@ -111,16 +133,22 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 	 */
 	public function check( $context ) {
 		$issues = array();
-		$xpath  = $context['xpath'];
-		$dom    = $context['dom'];
-		$url    = $context['url'];
+		$xpath  = isset( $context['xpath'] ) ? $context['xpath'] : null;
+		$url    = isset( $context['url'] ) ? (string) $context['url'] : '';
+
+		// Pages the scanner could not parse carry no DOM - nothing to read.
+		if ( ! ( $xpath instanceof DOMXPath ) || '' === $url ) {
+			return $issues;
+		}
 
 		// Extract all JSON-LD schemas from the page.
 		$schemas      = $this->extract_schemas( $xpath );
 		$schema_types = $this->get_schema_types( $schemas );
 
-		// Check 1: JSON syntax errors (already caught during extraction).
-		if ( isset( $schemas['_errors'] ) && ! empty( $schemas['_errors'] ) ) {
+		// Check 1: JSON syntax errors (already caught during extraction). Not
+		// on a page the scanner cut off at its 2 MB limit: a JSON-LD block that
+		// was cut in half is the scanner's doing, not a syntax error.
+		if ( isset( $schemas['_errors'] ) && ! empty( $schemas['_errors'] ) && empty( $context['html_truncated'] ) ) {
 			$issues[] = $this->create_issue(
 				'schema_syntax_error',
 				$url,
@@ -138,7 +166,7 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 
 		// Check 3: Breadcrumb schema (on singular pages, not front).
 		if ( ! empty( $context['is_singular'] ) && empty( $context['is_front'] ) ) {
-			$breadcrumb_issues = $this->check_breadcrumb_schema( $schema_types, $url );
+			$breadcrumb_issues = $this->check_breadcrumb_schema( $schema_types, $url, $xpath );
 			$issues            = array_merge( $issues, $breadcrumb_issues );
 		}
 
@@ -162,6 +190,27 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 		$validation_issues = $this->validate_schemas( $schemas, $url );
 		$issues            = array_merge( $issues, $validation_issues );
 
+		// Archives and term pages legitimately emit one JSON-LD block per
+		// listed item, which is a listing layout - not two plugins fighting
+		// over the same entity, and not a merchant listing page.
+		$is_listing = $this->is_item_listing( $schemas, $context );
+
+		// Check 8: Same schema type emitted by multiple script blocks.
+		if ( ! $is_listing ) {
+			$duplicate_issues = $this->check_duplicate_emission( $schemas, $url );
+			$issues           = array_merge( $issues, $duplicate_issues );
+		}
+
+		// Check 9: Product merchant listing fields (WooCommerce sites only).
+		if ( class_exists( 'WooCommerce' ) && ! $is_listing ) {
+			$merchant_issues = $this->check_product_merchant_fields( $schemas, $url );
+			$issues          = array_merge( $issues, $merchant_issues );
+		}
+
+		// Check 10: Broken @id references inside @graph structures.
+		$graph_ref_issues = $this->check_broken_graph_refs( $schemas, $url );
+		$issues           = array_merge( $issues, $graph_ref_issues );
+
 		return $issues;
 	}
 
@@ -174,6 +223,7 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 	private function extract_schemas( $xpath ) {
 		$schemas = array(
 			'items'   => array(),
+			'blocks'  => array(),
 			'_errors' => array(),
 			'_source' => 'unknown',
 		);
@@ -194,19 +244,35 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 				continue;
 			}
 
+			if ( ! is_array( $data ) ) {
+				continue;
+			}
+
 			// Detect schema source (Yoast, Rank Math, etc.).
 			if ( 'unknown' === $schemas['_source'] ) {
 				$schemas['_source'] = $this->detect_schema_source( $data, $json );
 			}
 
+			// Keep each script block separately (with its own source guess) so
+			// cross-block checks like duplicate emission can tell blocks apart.
+			$block_source = $this->detect_schema_source( $data, $json );
+
+			$schemas['blocks'][] = array(
+				'data'   => $data,
+				'source' => $block_source,
+			);
+
 			// Handle @graph structure.
 			if ( isset( $data['@graph'] ) && is_array( $data['@graph'] ) ) {
 				foreach ( $data['@graph'] as $item ) {
-					$item['_source'] = $schemas['_source'];
+					if ( ! is_array( $item ) ) {
+						continue;
+					}
+					$item['_source'] = $block_source;
 					$schemas['items'][] = $item;
 				}
 			} else {
-				$data['_source'] = $schemas['_source'];
+				$data['_source'] = $block_source;
 				$schemas['items'][] = $data;
 			}
 		}
@@ -222,8 +288,9 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 	 * @return string Source identifier.
 	 */
 	private function detect_schema_source( $data, $json ) {
-		// Yoast SEO: Uses @id with /#organization, /#website, etc. and yoast.com references.
-		if ( strpos( $json, 'yoast.com' ) !== false || strpos( $json, '#organization' ) !== false ) {
+		// Yoast SEO: only claim Yoast when the JSON actually contains a
+		// Yoast marker - '#organization' ids are used by many plugins.
+		if ( false !== stripos( $json, 'yoast' ) ) {
 			return 'Yoast SEO';
 		}
 
@@ -237,8 +304,10 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 			return 'Schema Pro';
 		}
 
-		// WooCommerce: Product schemas often have woocommerce patterns.
-		if ( strpos( $json, 'woocommerce' ) !== false || ( isset( $data['@type'] ) && 'Product' === $data['@type'] ) ) {
+		// WooCommerce: only attribute Product schema to WooCommerce when the
+		// plugin is actually active.
+		if ( strpos( $json, 'woocommerce' ) !== false ||
+			( class_exists( 'WooCommerce' ) && isset( $data['@type'] ) && 'Product' === $data['@type'] ) ) {
 			return 'WooCommerce';
 		}
 
@@ -252,10 +321,9 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 			return 'SEOPress';
 		}
 
-		// Check if it looks like default WordPress.
+		// Check if it looks like SEO-plugin output without a clear marker.
 		if ( isset( $data['@type'] ) && in_array( $data['@type'], array( 'WebSite', 'WebPage' ), true ) ) {
-			// Could be default WP or a simple plugin.
-			return 'WordPress/Plugin';
+			return 'your SEO plugin';
 		}
 
 		return 'Custom/Theme';
@@ -275,16 +343,47 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 		}
 
 		foreach ( $schemas['items'] as $item ) {
-			if ( isset( $item['@type'] ) ) {
-				if ( is_array( $item['@type'] ) ) {
-					$types = array_merge( $types, $item['@type'] );
-				} else {
-					$types[] = $item['@type'];
-				}
-			}
+			$this->collect_types( $item, $types );
 		}
 
 		return array_unique( $types );
+	}
+
+	/**
+	 * Recursively collect @type values, including nested entities such as
+	 * publisher, mainEntity, and @graph children.
+	 *
+	 * @param mixed $node  Schema node (array or scalar).
+	 * @param array $types Collected types (by reference).
+	 * @param int   $depth Current recursion depth.
+	 * @return void
+	 */
+	private function collect_types( $node, &$types, $depth = 0 ) {
+		if ( $depth > 10 || ! is_array( $node ) ) {
+			return;
+		}
+
+		if ( isset( $node['@type'] ) ) {
+			if ( is_array( $node['@type'] ) ) {
+				foreach ( $node['@type'] as $type ) {
+					if ( is_string( $type ) ) {
+						$types[] = $type;
+					}
+				}
+			} elseif ( is_string( $node['@type'] ) ) {
+				$types[] = $node['@type'];
+			}
+		}
+
+		foreach ( $node as $key => $value ) {
+			if ( '@type' === $key || '_source' === $key ) {
+				continue;
+			}
+
+			if ( is_array( $value ) ) {
+				$this->collect_types( $value, $types, $depth + 1 );
+			}
+		}
 	}
 
 	/**
@@ -297,46 +396,126 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 	private function check_organization_schema( $schema_types, $url ) {
 		$issues = array();
 
-		$org_types = array(
-			'Organization',
-			'LocalBusiness',
-			'Corporation',
-			'EducationalOrganization',
-			'GovernmentOrganization',
-			'MedicalOrganization',
-			'NewsMediaOrganization',
-			'NGO',
-			'PerformingGroup',
-			'SportsOrganization',
-		);
-
-		$has_org = false;
-		foreach ( $org_types as $type ) {
-			if ( in_array( $type, $schema_types, true ) ) {
-				$has_org = true;
-				break;
+		// Person counts: Yoast SEO and Rank Math let a site represent a person.
+		foreach ( $schema_types as $type ) {
+			if ( 'Person' === $type || $this->is_organization_type( $type ) ) {
+				return $issues;
 			}
 		}
 
-		if ( ! $has_org ) {
-			// Check if WebSite schema exists (partial credit).
-			if ( ! in_array( 'WebSite', $schema_types, true ) ) {
-				$issues[] = $this->create_issue( 'missing_organization_schema', $url );
-			}
-		}
+		// WebSite schema alone is NOT enough - an actual Organization (or
+		// subtype) or Person node is required.
+		$issues[] = $this->create_issue( 'missing_organization_schema', $url );
 
 		return $issues;
 	}
 
 	/**
+	 * Whether a schema.org type is Organization or one of its subtypes,
+	 * including LocalBusiness and all of its subtypes.
+	 *
+	 * schema.org has several hundred of them, so a list of the common ones is
+	 * combined with the naming patterns schema.org uses for the rest
+	 * (...Organization, ...Business, ...Store, ...Service, ...Agency, ...).
+	 *
+	 * @param string $type Schema type.
+	 * @return bool
+	 */
+	private function is_organization_type( $type ) {
+		if ( ! is_string( $type ) || '' === $type ) {
+			return false;
+		}
+
+		// Accept full IRIs (https://schema.org/Dentist).
+		$type = preg_replace( '#^https?://schema\.org/#i', '', $type );
+
+		static $known = null;
+
+		if ( null === $known ) {
+			$known = array_flip(
+				array(
+					// Organization and direct subtypes.
+					'Organization', 'Airline', 'Consortium', 'Corporation', 'EducationalOrganization', 'CollegeOrUniversity',
+					'ElementarySchool', 'HighSchool', 'MiddleSchool', 'Preschool', 'School', 'FundingScheme', 'GovernmentOrganization',
+					'LibrarySystem', 'MedicalOrganization', 'NGO', 'NewsMediaOrganization', 'OnlineBusiness', 'OnlineStore',
+					'PerformingGroup', 'DanceGroup', 'MusicGroup', 'TheaterGroup', 'PoliticalParty', 'Project', 'FundingAgency',
+					'ResearchProject', 'ResearchOrganization', 'SearchRescueOrganization', 'SportsOrganization', 'SportsTeam',
+					'WorkersUnion', 'Cooperative', 'Hospital', 'Pharmacy', 'Physician', 'DiagnosticLab', 'VeterinaryCare',
+					// LocalBusiness and subtypes.
+					'LocalBusiness', 'AnimalShelter', 'ArchiveOrganization', 'AutomotiveBusiness', 'AutoBodyShop', 'AutoDealer',
+					'AutoPartsStore', 'AutoRental', 'AutoRepair', 'AutoWash', 'GasStation', 'MotorcycleDealer', 'MotorcycleRepair',
+					'ChildCare', 'Dentist', 'DryCleaningOrLaundry', 'EmergencyService', 'FireStation', 'PoliceStation',
+					'EmploymentAgency', 'EntertainmentBusiness', 'AdultEntertainment', 'AmusementPark', 'ArtGallery', 'Casino',
+					'ComedyClub', 'MovieTheater', 'NightClub', 'FinancialService', 'AccountingService', 'AutomatedTeller',
+					'BankOrCreditUnion', 'InsuranceAgency', 'FoodEstablishment', 'Bakery', 'BarOrPub', 'Brewery', 'CafeOrCoffeeShop',
+					'Distillery', 'FastFoodRestaurant', 'IceCreamShop', 'Restaurant', 'Winery', 'GovernmentOffice', 'PostOffice',
+					'HealthAndBeautyBusiness', 'BeautySalon', 'DaySpa', 'HairSalon', 'HealthClub', 'NailSalon', 'TattooParlor',
+					'HomeAndConstructionBusiness', 'Electrician', 'GeneralContractor', 'HVACBusiness', 'HousePainter', 'Locksmith',
+					'MovingCompany', 'Plumber', 'RoofingContractor', 'InternetCafe', 'LegalService', 'Attorney', 'Notary', 'Library',
+					'LodgingBusiness', 'BedAndBreakfast', 'Campground', 'Hostel', 'Hotel', 'Motel', 'Resort', 'SkiResort',
+					'VacationRental', 'MedicalBusiness', 'MedicalClinic', 'Optician', 'ProfessionalService', 'RadioStation',
+					'RealEstateAgent', 'RecyclingCenter', 'SelfStorage', 'ShoppingCenter', 'SportsActivityLocation', 'BowlingAlley',
+					'ExerciseGym', 'GolfCourse', 'PublicSwimmingPool', 'SportsClub', 'StadiumOrArena', 'TennisComplex', 'Store',
+					'TelevisionStation', 'TouristInformationCenter', 'TravelAgency',
+				)
+			);
+		}
+
+		if ( isset( $known[ $type ] ) ) {
+			return true;
+		}
+
+		return 1 === preg_match( '/(Organization|Business|Store|Service|Agency|Contractor|Clinic|Restaurant|Shop|Group|Center|Office)$/', $type );
+	}
+
+	/**
+	 * Whether a schema.org type is LocalBusiness or one of its subtypes.
+	 *
+	 * Used to decide which properties are required: Google requires name and
+	 * address for LocalBusiness, but lists no required properties for a plain
+	 * Organization.
+	 *
+	 * @param string $type Schema type.
+	 * @return bool
+	 */
+	private function is_local_business_type( $type ) {
+		if ( ! $this->is_organization_type( $type ) ) {
+			return false;
+		}
+
+		$not_local = array(
+			'Organization', 'Airline', 'Consortium', 'Corporation', 'EducationalOrganization', 'FundingScheme',
+			'GovernmentOrganization', 'LibrarySystem', 'MedicalOrganization', 'NGO', 'NewsMediaOrganization',
+			'OnlineBusiness', 'OnlineStore', 'PerformingGroup', 'DanceGroup', 'MusicGroup', 'TheaterGroup', 'PoliticalParty',
+			'Project', 'FundingAgency', 'ResearchProject', 'ResearchOrganization', 'SearchRescueOrganization',
+			'SportsOrganization', 'SportsTeam', 'WorkersUnion', 'Cooperative', 'CollegeOrUniversity', 'School',
+			'ElementarySchool', 'HighSchool', 'MiddleSchool', 'Preschool',
+		);
+
+		return ! in_array( preg_replace( '#^https?://schema\.org/#i', '', $type ), $not_local, true );
+	}
+
+	/**
 	 * Check for BreadcrumbList schema.
 	 *
-	 * @param array  $schema_types Available schema types.
-	 * @param string $url          Page URL.
+	 * @param array         $schema_types Available schema types.
+	 * @param string        $url          Page URL.
+	 * @param DOMXPath|null $xpath        XPath of the page.
 	 * @return array Issues found.
 	 */
-	private function check_breadcrumb_schema( $schema_types, $url ) {
+	private function check_breadcrumb_schema( $schema_types, $url, $xpath = null ) {
 		$issues = array();
+
+		// Breadcrumb markup as microdata or RDFa (many themes, older Yoast
+		// and WooCommerce templates) is structured data too; only JSON-LD
+		// was read here, so those sites were told the markup was missing.
+		if ( $xpath instanceof DOMXPath ) {
+			$inline = $xpath->query( '//*[contains(@itemtype, "schema.org/BreadcrumbList") or contains(concat(" ", normalize-space(@typeof), " "), " BreadcrumbList ")]' );
+
+			if ( $inline && $inline->length > 0 ) {
+				return $issues;
+			}
+		}
 
 		if ( ! in_array( 'BreadcrumbList', $schema_types, true ) ) {
 			$issues[] = $this->create_issue( 'missing_breadcrumb_schema', $url );
@@ -390,26 +569,52 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 	private function check_faq_schema( $xpath, $schema_types, $url ) {
 		$issues = array();
 
-		// Look for FAQ-like content patterns.
-		$faq_indicators = $xpath->query(
-			'//*[contains(@class, "faq") or contains(@id, "faq")] | ' .
-			'//h2[contains(translate(., "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"), "faq") or contains(translate(., "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"), "frequently asked")] | ' .
-			'//details/summary'
+		if ( in_array( 'FAQPage', $schema_types, true ) ) {
+			return $issues;
+		}
+
+		// Elements outside site navigation and chrome only: menus and
+		// accordions in the header/footer are not FAQ content.
+		$outside_chrome = 'not(ancestor::nav) and not(ancestor::header) and not(ancestor::footer) and not(ancestor::aside)'
+			. ' and not(ancestor::*[@role="navigation"]) and not(ancestor::*[contains(@class, "menu")])';
+
+		// Question-like headings and accordion titles: their text ends in a
+		// question mark. Counted once each, so a wrapper with "faq" in its
+		// class no longer counts as an item, and neither do the answers.
+		$candidates = $xpath->query( '//body//*[self::h2 or self::h3 or self::h4 or self::h5 or self::dt or self::summary or self::button][' . $outside_chrome . ']' );
+		$questions  = 0;
+
+		if ( $candidates ) {
+			foreach ( $candidates as $node ) {
+				$text = trim( preg_replace( '/\s+/u', ' ', (string) $node->textContent ) );
+
+				if ( '' !== $text && preg_match( '/[?？¿]\s*$/u', $text ) ) {
+					++$questions;
+				}
+			}
+		}
+
+		// The page must also present itself as an FAQ - a heading naming it or
+		// a container marked as one - unless it is clearly a list of questions.
+		$faq_marker = $xpath->query(
+			'//body//*[(contains(translate(@class, "FAQ", "faq"), "faq") or contains(translate(@id, "FAQ", "faq"), "faq")) and ' . $outside_chrome . '] | ' .
+			'//body//*[self::h1 or self::h2 or self::h3][contains(translate(., "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"), "faq")'
+			. ' or contains(translate(., "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"), "frequently asked")'
+			. ' or contains(translate(., "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"), "vanliga frågor")'
+			. ' or contains(translate(., "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"), "häufig gestellte")]'
 		);
 
-		// Need at least 3 FAQ elements to suggest schema.
-		$min_faq_elements = $this->threshold( 'min_faq_elements', 3 );
+		$min_questions = (int) $this->threshold( 'min_faq_elements', 3 );
+		$has_marker    = $faq_marker && $faq_marker->length > 0;
 
-		if ( $faq_indicators->length >= $min_faq_elements ) {
-			if ( ! in_array( 'FAQPage', $schema_types, true ) ) {
-				$issues[] = $this->create_issue(
-					'missing_faq_schema',
-					$url,
-					array(
-						'faq_elements' => $faq_indicators->length,
-					)
-				);
-			}
+		if ( ( $has_marker && $questions >= $min_questions ) || $questions >= max( 6, $min_questions * 2 ) ) {
+			$issues[] = $this->create_issue(
+				'missing_faq_schema',
+				$url,
+				array(
+					'questions' => $questions,
+				)
+			);
 		}
 
 		return $issues;
@@ -424,24 +629,29 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 	 * @return bool True if contact page.
 	 */
 	private function is_contact_page( $xpath, $url, $context ) {
-		// Check URL patterns.
-		$contact_patterns = array( '/contact', '/kontakt', '/about', '/om-oss', '/om' );
+		// Check URL path segments - whole-segment matches only, so
+		// '/shop/omega-watches/' does not match 'om'.
+		$contact_segments = array( 'om', 'om-oss', 'kontakt', 'kontakta-oss', 'contact', 'contact-us', 'about', 'about-us' );
 
-		foreach ( $contact_patterns as $pattern ) {
-			if ( stripos( $url, $pattern ) !== false ) {
+		$path     = (string) wp_parse_url( $url, PHP_URL_PATH );
+		$segments = array_filter( explode( '/', strtolower( $path ) ) );
+
+		foreach ( $segments as $segment ) {
+			if ( in_array( $segment, $contact_segments, true ) ) {
 				return true;
 			}
 		}
 
-		// Check page title.
+		// Check page title - must equal or start with the phrase.
 		$title = $xpath->query( '//title' );
 		if ( $title->length > 0 ) {
-			$title_text = strtolower( $title->item( 0 )->textContent );
-			if ( strpos( $title_text, 'contact' ) !== false ||
-				strpos( $title_text, 'kontakt' ) !== false ||
-				strpos( $title_text, 'about' ) !== false ||
-				strpos( $title_text, 'om oss' ) !== false ) {
-				return true;
+			$title_text    = strtolower( trim( $title->item( 0 )->textContent ) );
+			$title_phrases = array( 'contact', 'kontakt', 'about', 'om oss' );
+
+			foreach ( $title_phrases as $phrase ) {
+				if ( $title_text === $phrase || 0 === strpos( $title_text, $phrase . ' ' ) || 0 === strpos( $title_text, $phrase . ',' ) ) {
+					return true;
+				}
 			}
 		}
 
@@ -464,39 +674,15 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 	private function check_local_business_schema( $schema_types, $url ) {
 		$issues = array();
 
-		$local_types = array(
-			'LocalBusiness',
-			'Restaurant',
-			'Store',
-			'ProfessionalService',
-			'MedicalBusiness',
-			'LegalService',
-			'FinancialService',
-			'RealEstateAgent',
-			'TravelAgency',
-			'AutoRepair',
-			'BeautySalon',
-			'DaySpa',
-			'Dentist',
-			'FoodEstablishment',
-		);
-
-		$has_local = false;
-		foreach ( $local_types as $type ) {
-			if ( in_array( $type, $schema_types, true ) ) {
-				$has_local = true;
-				break;
+		// Any organisation type (LocalBusiness subtypes included) or a Person
+		// describes who is behind the contact page.
+		foreach ( $schema_types as $type ) {
+			if ( 'Person' === $type || $this->is_organization_type( $type ) ) {
+				return $issues;
 			}
 		}
 
-		// Also accept Organization.
-		if ( in_array( 'Organization', $schema_types, true ) ) {
-			$has_local = true;
-		}
-
-		if ( ! $has_local ) {
-			$issues[] = $this->create_issue( 'missing_local_business', $url );
-		}
+		$issues[] = $this->create_issue( 'missing_local_business', $url );
 
 		return $issues;
 	}
@@ -519,88 +705,60 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 		$source            = isset( $schemas['_source'] ) ? $schemas['_source'] : 'unknown';
 
 		foreach ( $schemas['items'] as $item ) {
-			if ( empty( $item['@type'] ) ) {
+			if ( ! is_array( $item ) || empty( $item['@type'] ) ) {
 				continue;
 			}
 
-			$type        = is_array( $item['@type'] ) ? $item['@type'][0] : $item['@type'];
+			$types = $this->get_node_types( $item );
+			$type  = empty( $types ) ? '' : (string) reset( $types );
+
+			if ( '' === $type ) {
+				continue;
+			}
+
 			$item_source = isset( $item['_source'] ) ? $item['_source'] : $source;
+			$required    = array();
+			$recommended = array();
 
-			switch ( $type ) {
-				case 'Article':
-				case 'BlogPosting':
-				case 'NewsArticle':
-					$required = array( 'headline', 'datePublished', 'author' );
-					$missing  = array();
+			if ( in_array( $type, array( 'Article', 'BlogPosting', 'NewsArticle' ), true ) ) {
+				// Google lists no strictly required Article properties, but
+				// headline is needed to be understood as one; datePublished
+				// and author are recommended.
+				$required    = $this->missing_fields( $item, array( 'headline' ) );
+				$recommended = $this->missing_fields( $item, array( 'datePublished', 'author' ) );
+			} elseif ( 'Product' === $type ) {
+				$required = $this->missing_fields( $item, array( 'name' ) );
 
-					foreach ( $required as $field ) {
-						if ( empty( $item[ $field ] ) ) {
-							$missing[] = $field;
-						}
-					}
+				// Product snippets need at least ONE of offers, review or
+				// aggregateRating.
+				if ( empty( $item['offers'] ) && empty( $item['review'] ) && empty( $item['aggregateRating'] ) ) {
+					$required[] = 'offers/review/aggregateRating (at least one)';
+				}
+			} elseif ( $this->is_local_business_type( $type ) ) {
+				$required = $this->missing_fields( $item, array( 'name', 'address' ) );
+			} elseif ( $this->is_organization_type( $type ) ) {
+				// No required properties for Organization; address is optional
+				// and SEO plugins rightly leave it out, so only name is checked.
+				$recommended = $this->missing_fields( $item, array( 'name' ) );
+			} elseif ( 'FAQPage' === $type ) {
+				$required = $this->missing_fields( $item, array( 'mainEntity' ) );
+			}
 
-					if ( ! empty( $missing ) ) {
-						$validation_errors[] = array(
-							'type'    => $type,
-							'missing' => $missing,
-							'source'  => $item_source,
-						);
-					}
-					break;
+			if ( ! empty( $required ) || ! empty( $recommended ) ) {
+				$error = array(
+					'type'   => $type,
+					'source' => $item_source,
+				);
 
-				case 'Product':
-					$required = array( 'name' );
-					$missing  = array();
+				if ( ! empty( $required ) ) {
+					$error['missing'] = $required;
+				}
 
-					foreach ( $required as $field ) {
-						if ( empty( $item[ $field ] ) ) {
-							$missing[] = $field;
-						}
-					}
+				if ( ! empty( $recommended ) ) {
+					$error['recommended'] = $recommended;
+				}
 
-					// Check for offers (price).
-					if ( empty( $item['offers'] ) ) {
-						$missing[] = 'offers';
-					}
-
-					if ( ! empty( $missing ) ) {
-						$validation_errors[] = array(
-							'type'    => $type,
-							'missing' => $missing,
-							'source'  => $item_source,
-						);
-					}
-					break;
-
-				case 'LocalBusiness':
-				case 'Organization':
-					$recommended = array( 'name', 'address' );
-					$missing     = array();
-
-					foreach ( $recommended as $field ) {
-						if ( empty( $item[ $field ] ) ) {
-							$missing[] = $field;
-						}
-					}
-
-					if ( ! empty( $missing ) ) {
-						$validation_errors[] = array(
-							'type'    => $type,
-							'missing' => $missing,
-							'source'  => $item_source,
-						);
-					}
-					break;
-
-				case 'FAQPage':
-					if ( empty( $item['mainEntity'] ) ) {
-						$validation_errors[] = array(
-							'type'    => $type,
-							'missing' => array( 'mainEntity' ),
-							'source'  => $item_source,
-						);
-					}
-					break;
+				$validation_errors[] = $error;
 			}
 		}
 
@@ -616,5 +774,547 @@ class WTSA_Checker_Schema extends WTSA_Checker_Base {
 		}
 
 		return $issues;
+	}
+
+	/**
+	 * Which of the given properties are missing or empty on a node.
+	 *
+	 * @param array $item   Schema node.
+	 * @param array $fields Property names.
+	 * @return array Missing property names.
+	 */
+	private function missing_fields( $item, $fields ) {
+		$missing = array();
+
+		foreach ( $fields as $field ) {
+			if ( empty( $item[ $field ] ) ) {
+				$missing[] = $field;
+			}
+		}
+
+		return $missing;
+	}
+
+	/**
+	 * Get the root-level nodes of a single JSON-LD script block.
+	 *
+	 * Handles three shapes: a single node, a @graph wrapper, and a bare
+	 * top-level array of nodes. Only root nodes are returned - nested
+	 * entities (publisher, mainEntity, etc.) are intentionally excluded so
+	 * they don't count as separate emissions.
+	 *
+	 * @param array $data Parsed block data.
+	 * @return array List of node arrays.
+	 */
+	private function get_block_root_nodes( $data ) {
+		$nodes = array();
+
+		if ( isset( $data['@graph'] ) && is_array( $data['@graph'] ) ) {
+			foreach ( $data['@graph'] as $node ) {
+				if ( is_array( $node ) ) {
+					$nodes[] = $node;
+				}
+			}
+			return $nodes;
+		}
+
+		// Bare top-level array of nodes (numeric keys, no @type on wrapper).
+		if ( ! isset( $data['@type'] ) && ! isset( $data['@context'] ) && array_values( $data ) === $data ) {
+			foreach ( $data as $node ) {
+				if ( is_array( $node ) ) {
+					$nodes[] = $node;
+				}
+			}
+			return $nodes;
+		}
+
+		$nodes[] = $data;
+
+		return $nodes;
+	}
+
+	/**
+	 * Get the @type value(s) of a node as a list of strings.
+	 *
+	 * @param array $node Schema node.
+	 * @return array List of type strings.
+	 */
+	private function get_node_types( $node ) {
+		$types = array();
+
+		if ( ! isset( $node['@type'] ) ) {
+			return $types;
+		}
+
+		if ( is_array( $node['@type'] ) ) {
+			foreach ( $node['@type'] as $type ) {
+				if ( is_string( $type ) ) {
+					$types[] = $type;
+				}
+			}
+		} elseif ( is_string( $node['@type'] ) ) {
+			$types[] = $node['@type'];
+		}
+
+		return $types;
+	}
+
+	/**
+	 * Whether the page is an item listing (shop/category/term archive) rather
+	 * than a page describing a single entity.
+	 *
+	 * On a listing, per-item JSON-LD is the normal WooCommerce/theme output:
+	 * one Product block per tile. Those blocks are neither duplicate emissions
+	 * of one entity nor merchant listing pages, so both of those checks are
+	 * skipped for them.
+	 *
+	 * Decided from the scan context when it says so, otherwise from the markup
+	 * itself: two or more Product nodes that each carry their own, different
+	 * url are a listing of different products, whereas two plugins describing
+	 * the same product both point at the same url.
+	 *
+	 * @param array $schemas Extracted schemas.
+	 * @param array $context Scan context.
+	 * @return bool True when the page looks like an item listing.
+	 */
+	private function is_item_listing( $schemas, $context ) {
+		if ( is_array( $context ) ) {
+			if ( ! empty( $context['is_archive'] ) || ! empty( $context['term_id'] ) ) {
+				return true;
+			}
+
+			if ( ! empty( $context['type'] ) && in_array( $context['type'], array( 'archive', 'term', 'taxonomy' ), true ) ) {
+				return true;
+			}
+		}
+
+		if ( empty( $schemas['blocks'] ) || ! is_array( $schemas['blocks'] ) ) {
+			return false;
+		}
+
+		$product_nodes = 0;
+		$urls          = array();
+
+		foreach ( $schemas['blocks'] as $block ) {
+			if ( empty( $block['data'] ) ) {
+				continue;
+			}
+
+			foreach ( $this->get_block_root_nodes( $block['data'] ) as $node ) {
+				if ( ! in_array( 'Product', $this->get_node_types( $node ), true ) ) {
+					continue;
+				}
+
+				++$product_nodes;
+
+				foreach ( array( 'url', '@id' ) as $key ) {
+					if ( ! empty( $node[ $key ] ) && is_string( $node[ $key ] ) ) {
+						$urls[] = untrailingslashit( strtok( strtolower( trim( $node[ $key ] ) ), '#' ) );
+						break;
+					}
+				}
+			}
+		}
+
+		if ( $product_nodes < 2 ) {
+			return false;
+		}
+
+		// Every Product must identify itself, and all of them must be different
+		// products - otherwise this is one product described more than once.
+		if ( count( $urls ) !== $product_nodes ) {
+			return false;
+		}
+
+		return count( array_unique( $urls ) ) === $product_nodes;
+	}
+
+	/**
+	 * Check for the same schema type being emitted by multiple distinct
+	 * JSON-LD script blocks (e.g. SEO plugin + theme both outputting Product).
+	 *
+	 * Multiple same-type nodes inside ONE block (e.g. several Products in a
+	 * single @graph on a category page) are legitimate and are NOT flagged -
+	 * only types that appear in two or more separate script blocks are.
+	 * Listing pages (see is_item_listing()) are excluded entirely by the
+	 * caller.
+	 *
+	 * @param array  $schemas Extracted schemas.
+	 * @param string $url     Page URL.
+	 * @return array Issues found.
+	 */
+	private function check_duplicate_emission( $schemas, $url ) {
+		$issues = array();
+
+		if ( empty( $schemas['blocks'] ) || count( $schemas['blocks'] ) < 2 ) {
+			return $issues;
+		}
+
+		$tracked_types = array(
+			'Product',
+			'Article',
+			'BlogPosting',
+			'NewsArticle',
+			'Organization',
+			'WebSite',
+			'BreadcrumbList',
+			'LocalBusiness',
+		);
+
+		// Map type => list of blocks (index + source) that emit it.
+		$emissions = array();
+
+		foreach ( $schemas['blocks'] as $block_index => $block ) {
+			$block_types = array();
+
+			foreach ( $this->get_block_root_nodes( $block['data'] ) as $node ) {
+				foreach ( $this->get_node_types( $node ) as $type ) {
+					$block_types[] = $type;
+				}
+			}
+
+			// Count each type at most once per block.
+			foreach ( array_unique( $block_types ) as $type ) {
+				if ( ! in_array( $type, $tracked_types, true ) ) {
+					continue;
+				}
+
+				$emissions[ $type ][] = array(
+					'block'  => $block_index + 1,
+					'source' => $block['source'],
+				);
+			}
+		}
+
+		$duplicates = array();
+
+		foreach ( $emissions as $type => $blocks ) {
+			if ( count( $blocks ) < 2 ) {
+				continue;
+			}
+
+			$sources = array();
+			foreach ( $blocks as $block ) {
+				$sources[] = $block['source'];
+			}
+
+			$duplicates[] = array(
+				'type'    => $type,
+				'blocks'  => count( $blocks ),
+				'sources' => $sources,
+			);
+		}
+
+		if ( ! empty( $duplicates ) ) {
+			$issues[] = $this->create_issue(
+				'schema_duplicate_emission',
+				$url,
+				array(
+					'duplicates' => array_slice( $duplicates, 0, 5 ),
+				)
+			);
+		}
+
+		return $issues;
+	}
+
+	/**
+	 * Check Product schema for Google merchant listing fields: product
+	 * identifiers (gtin variants, or mpn+brand), offer availability values, and
+	 * priceCurrency next to price. WooCommerce sites only (guarded in check()).
+	 *
+	 * @param array  $schemas Extracted schemas.
+	 * @param string $url     Page URL.
+	 * @return array Issues found.
+	 */
+	private function check_product_merchant_fields( $schemas, $url ) {
+		$issues = array();
+
+		if ( empty( $schemas['items'] ) ) {
+			return $issues;
+		}
+
+		$problems = array();
+
+		foreach ( $schemas['items'] as $item ) {
+			if ( ! is_array( $item ) || ! in_array( 'Product', $this->get_node_types( $item ), true ) ) {
+				continue;
+			}
+
+			$product_problems = array();
+
+			// Product identifiers: any gtin variant, or mpn together with brand.
+			$has_gtin = false;
+			foreach ( array( 'gtin', 'gtin8', 'gtin12', 'gtin13', 'gtin14' ) as $field ) {
+				if ( ! empty( $item[ $field ] ) ) {
+					$has_gtin = true;
+					break;
+				}
+			}
+
+			$has_mpn_brand = ! empty( $item['mpn'] ) && ! empty( $item['brand'] );
+
+			if ( ! $has_gtin && ! $has_mpn_brand ) {
+				$product_problems[] = __( 'no product identifier (add gtin, or mpn together with brand)', 'technical-site-auditor' );
+			}
+
+			// Offer-level checks.
+			foreach ( $this->get_offer_nodes( $item ) as $offer ) {
+				if ( isset( $offer['availability'] ) && ! $this->is_valid_availability( $offer['availability'] ) ) {
+					$product_problems[] = sprintf(
+						/* translators: %s: the invalid availability value. */
+						__( 'invalid offer availability value "%s" (use e.g. https://schema.org/InStock)', 'technical-site-auditor' ),
+						is_scalar( $offer['availability'] ) ? (string) $offer['availability'] : wp_json_encode( $offer['availability'] )
+					);
+				}
+
+				if ( isset( $offer['price'] ) && '' !== $offer['price'] && empty( $offer['priceCurrency'] ) ) {
+					$product_problems[] = __( 'offer has price but no priceCurrency', 'technical-site-auditor' );
+				}
+			}
+
+			if ( ! empty( $product_problems ) ) {
+				$problems[] = array(
+					'product'  => ! empty( $item['name'] ) && is_string( $item['name'] ) ? $item['name'] : __( '(unnamed product)', 'technical-site-auditor' ),
+					'problems' => array_slice( array_unique( $product_problems ), 0, 5 ),
+					'source'   => isset( $item['_source'] ) ? $item['_source'] : 'unknown',
+				);
+			}
+		}
+
+		if ( ! empty( $problems ) ) {
+			// What is wrong, without the product names: the same gap on every
+			// product page is one finding about the store's product data.
+			$problem_set = array();
+
+			foreach ( $problems as $problem ) {
+				$problem_set = array_merge( $problem_set, $problem['problems'] );
+			}
+
+			$problem_set = array_values( array_unique( $problem_set ) );
+			sort( $problem_set );
+
+			$issues[] = $this->create_issue(
+				'schema_product_merchant_fields',
+				$url,
+				array(
+					'products'    => array_slice( $problems, 0, 5 ),
+					'problem_set' => $problem_set,
+				)
+			);
+		}
+
+		return $issues;
+	}
+
+	/**
+	 * Normalize a Product's offers into a flat list of offer arrays.
+	 *
+	 * Handles a single Offer object, a list of Offers, and AggregateOffer
+	 * with nested offers.
+	 *
+	 * @param array $item Product node.
+	 * @return array List of offer arrays.
+	 */
+	private function get_offer_nodes( $item ) {
+		$offers = array();
+
+		if ( empty( $item['offers'] ) || ! is_array( $item['offers'] ) ) {
+			return $offers;
+		}
+
+		// Single offer object vs. list of offers.
+		$list = array_values( $item['offers'] ) === $item['offers'] ? $item['offers'] : array( $item['offers'] );
+
+		foreach ( $list as $offer ) {
+			if ( ! is_array( $offer ) ) {
+				continue;
+			}
+
+			$offers[] = $offer;
+
+			// AggregateOffer may wrap individual offers.
+			if ( ! empty( $offer['offers'] ) && is_array( $offer['offers'] ) ) {
+				$nested = array_values( $offer['offers'] ) === $offer['offers'] ? $offer['offers'] : array( $offer['offers'] );
+				foreach ( $nested as $nested_offer ) {
+					if ( is_array( $nested_offer ) ) {
+						$offers[] = $nested_offer;
+					}
+				}
+			}
+		}
+
+		return $offers;
+	}
+
+	/**
+	 * Check whether an offer availability value is a valid schema.org
+	 * ItemAvailability (full URL or bare token).
+	 *
+	 * @param mixed $value Availability value.
+	 * @return bool True if valid.
+	 */
+	private function is_valid_availability( $value ) {
+		if ( ! is_string( $value ) || '' === trim( $value ) ) {
+			return false;
+		}
+
+		$valid_tokens = array(
+			'InStock',
+			'OutOfStock',
+			'PreOrder',
+			'PreSale',
+			'BackOrder',
+			'Discontinued',
+			'InStoreOnly',
+			'LimitedAvailability',
+			'OnlineOnly',
+			'SoldOut',
+			'MadeToOrder',
+			'Reserved',
+		);
+
+		$value = trim( $value );
+
+		// Full schema.org URL form.
+		if ( preg_match( '#^https?://schema\.org/([A-Za-z]+)$#', $value, $matches ) ) {
+			return in_array( $matches[1], $valid_tokens, true );
+		}
+
+		// Bare token form.
+		return in_array( $value, $valid_tokens, true );
+	}
+
+	/**
+	 * Check for internal @id references inside @graph structures that point
+	 * to nodes not defined anywhere in the page's JSON-LD.
+	 *
+	 * Only same-site references (page host) and #fragment-style ids - the
+	 * typical Yoast/Rank Math pattern - are flagged; cross-domain @id
+	 * references are skipped since they may resolve externally.
+	 *
+	 * @param array  $schemas Extracted schemas.
+	 * @param string $url     Page URL.
+	 * @return array Issues found.
+	 */
+	private function check_broken_graph_refs( $schemas, $url ) {
+		$issues = array();
+
+		if ( empty( $schemas['blocks'] ) ) {
+			return $issues;
+		}
+
+		$defined_ids = array();
+		$references  = array();
+		$has_graph   = false;
+
+		foreach ( $schemas['blocks'] as $block ) {
+			// Definitions may live in any block on the page.
+			$this->collect_defined_ids( $block['data'], $defined_ids );
+
+			// References are only checked within @graph blocks.
+			if ( isset( $block['data']['@graph'] ) && is_array( $block['data']['@graph'] ) ) {
+				$has_graph = true;
+				$this->collect_id_references( $block['data']['@graph'], $references );
+			}
+		}
+
+		if ( ! $has_graph || empty( $references ) ) {
+			return $issues;
+		}
+
+		$page_host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+		$broken    = array();
+
+		foreach ( array_unique( $references ) as $ref ) {
+			if ( isset( $defined_ids[ $ref ] ) ) {
+				continue;
+			}
+
+			// Bare fragment style (#organization) is always internal.
+			$is_internal = ( 0 === strpos( $ref, '#' ) );
+
+			// Same-host absolute URLs (https://example.com/page/#org).
+			if ( ! $is_internal && '' !== $page_host ) {
+				$ref_host    = strtolower( (string) wp_parse_url( $ref, PHP_URL_HOST ) );
+				$is_internal = ( $ref_host === $page_host );
+			}
+
+			if ( $is_internal ) {
+				$broken[] = $ref;
+			}
+		}
+
+		if ( ! empty( $broken ) ) {
+			$issues[] = $this->create_issue(
+				'schema_broken_graph_refs',
+				$url,
+				array(
+					'broken_refs' => array_slice( $broken, 0, 5 ),
+					'total'       => count( $broken ),
+					'source'      => isset( $schemas['_source'] ) ? $schemas['_source'] : 'unknown',
+				)
+			);
+		}
+
+		return $issues;
+	}
+
+	/**
+	 * Recursively collect @id values of nodes that DEFINE an entity (nodes
+	 * carrying properties beyond a lone @id).
+	 *
+	 * @param mixed $node  Schema node.
+	 * @param array $ids   Defined ids as keys (by reference).
+	 * @param int   $depth Current recursion depth.
+	 * @return void
+	 */
+	private function collect_defined_ids( $node, &$ids, $depth = 0 ) {
+		if ( $depth > 10 || ! is_array( $node ) ) {
+			return;
+		}
+
+		if ( isset( $node['@id'] ) && is_string( $node['@id'] ) ) {
+			$keys = array_diff( array_keys( $node ), array( '@id', '_source' ) );
+
+			// A node with @id plus at least one other property defines the entity.
+			if ( ! empty( $keys ) ) {
+				$ids[ $node['@id'] ] = true;
+			}
+		}
+
+		foreach ( $node as $value ) {
+			if ( is_array( $value ) ) {
+				$this->collect_defined_ids( $value, $ids, $depth + 1 );
+			}
+		}
+	}
+
+	/**
+	 * Recursively collect internal references: objects whose ONLY key is @id,
+	 * used as property values ({"@id": "...#organization"}).
+	 *
+	 * @param mixed $node  Schema node.
+	 * @param array $refs  Collected reference ids (by reference).
+	 * @param int   $depth Current recursion depth.
+	 * @return void
+	 */
+	private function collect_id_references( $node, &$refs, $depth = 0 ) {
+		if ( $depth > 10 || ! is_array( $node ) ) {
+			return;
+		}
+
+		$keys = array_keys( $node );
+
+		if ( array( '@id' ) === $keys && is_string( $node['@id'] ) ) {
+			$refs[] = $node['@id'];
+			return;
+		}
+
+		foreach ( $node as $value ) {
+			if ( is_array( $value ) ) {
+				$this->collect_id_references( $value, $refs, $depth + 1 );
+			}
+		}
 	}
 }

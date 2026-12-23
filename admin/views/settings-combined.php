@@ -1,6 +1,10 @@
 <?php
 /**
- * Settings view (combined Settings + License + Modules).
+ * Settings page: Scanning | Checks & thresholds | Notifications (Pro) |
+ * Advanced. The licence (Pro) / upgrade page (free) is its own menu entry,
+ * wtsa-pro (admin/views/pro.php); the old ?tab=license redirects there.
+ *
+ * Each tab is its own form; saving one never touches another tab's keys.
  *
  * @package WTSA
  */
@@ -10,68 +14,29 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-// Get current tab.
-$current_tab = isset( $_GET['tab'] ) ? sanitize_key( $_GET['tab'] ) : 'settings';
-$valid_tabs  = array( 'settings', 'modules', 'license' );
+$settings_tabs = array(
+	'scanning' => array( __( 'Scanning', 'technical-site-auditor' ), 'search' ),
+	'checks'   => array( __( 'Checks & thresholds', 'technical-site-auditor' ), 'yes-alt' ),
+);
 
-if ( ! in_array( $current_tab, $valid_tabs, true ) ) {
-	$current_tab = 'settings';
-}
 
-$base_url = admin_url( 'admin.php?page=wtsa-settings' );
 
-// Count enabled modules.
-$enabled_modules = get_option( 'wtsa_modules', array() );
-$enabled_count   = count( array_filter( $enabled_modules ) );
+$settings_tabs['advanced'] = array( __( 'Advanced', 'technical-site-auditor' ), 'admin-settings' );
+
+$settings_tab = WTSA_Admin::current_tab( array_keys( $settings_tabs ), 'scanning' );
 ?>
-
-<div class="wrap tsa-wrap">
+<div class="wrap tsa-wrap tsa-page-settings">
 	<h1><?php esc_html_e( 'Settings', 'technical-site-auditor' ); ?></h1>
 
-	<nav class="nav-tab-wrapper tsa-nav-tabs">
-		<a href="<?php echo esc_url( add_query_arg( 'tab', 'settings', $base_url ) ); ?>"
-		   class="nav-tab <?php echo 'settings' === $current_tab ? 'nav-tab-active' : ''; ?>">
-			<span class="dashicons dashicons-admin-settings"></span>
-			<?php esc_html_e( 'General', 'technical-site-auditor' ); ?>
-		</a>
-		<a href="<?php echo esc_url( add_query_arg( 'tab', 'modules', $base_url ) ); ?>"
-		   class="nav-tab <?php echo 'modules' === $current_tab ? 'nav-tab-active' : ''; ?>">
-			<span class="dashicons dashicons-admin-plugins"></span>
-			<?php esc_html_e( 'Modules', 'technical-site-auditor' ); ?>
-			<?php if ( $enabled_count > 0 ) : ?>
-				<span class="tsa-tab-count"><?php echo esc_html( $enabled_count ); ?></span>
-			<?php elseif ( ! wtsa_is_premium() ) : ?>
-				<span class="tsa-tab-badge tsa-badge-premium"><?php esc_html_e( 'Premium', 'technical-site-auditor' ); ?></span>
-			<?php endif; ?>
-		</a>
-		<a href="<?php echo esc_url( add_query_arg( 'tab', 'license', $base_url ) ); ?>"
-		   class="nav-tab <?php echo 'license' === $current_tab ? 'nav-tab-active' : ''; ?>">
-			<span class="dashicons dashicons-admin-network"></span>
-			<?php esc_html_e( 'License', 'technical-site-auditor' ); ?>
-			<?php if ( wtsa_is_premium() ) : ?>
-				<span class="tsa-tab-badge tsa-badge-success"><?php esc_html_e( 'Active', 'technical-site-auditor' ); ?></span>
-			<?php else : ?>
-				<span class="tsa-tab-badge tsa-badge-free"><?php esc_html_e( 'Free', 'technical-site-auditor' ); ?></span>
-			<?php endif; ?>
-		</a>
-	</nav>
+	<?php WTSA_Admin::tab_bar( 'settings', $settings_tabs, $settings_tab ); ?>
 
-	<div class="tsa-tab-content">
-		<?php
-		// Set flag to indicate we're in a combined view.
-		$is_partial = true;
+	<div class="tsa-notices" id="wtsa-notices" aria-live="polite"></div>
 
-		switch ( $current_tab ) {
-			case 'modules':
-				include WTSA_PLUGIN_DIR . 'admin/views/modules.php';
-				break;
-			case 'license':
-				include WTSA_PLUGIN_DIR . 'admin/views/license.php';
-				break;
-			default:
-				include WTSA_PLUGIN_DIR . 'admin/views/settings.php';
-				break;
-		}
-		?>
-	</div>
+	<?php
+	if ( in_array( $settings_tab, array( 'scanning', 'checks', 'notifications', 'advanced' ), true ) ) {
+		include WTSA_PLUGIN_DIR . 'admin/views/settings.php';
+	} else {
+		
+	}
+	?>
 </div>

@@ -2,6 +2,15 @@
 /**
  * Disable File Editing Fixer.
  *
+ * The PHP equivalent of define( 'DISALLOW_FILE_EDIT', true ): it answers the
+ * file_mod_allowed filter with false for the 'capability_edit_themes'
+ * context, which is exactly the branch core's map_meta_cap() takes for
+ * edit_themes / edit_plugins / edit_files. That branch adds do_not_allow,
+ * which also binds super admins on multisite (the old user_has_cap filter
+ * did not: super admins pass has_cap() before that filter runs). A
+ * map_meta_cap filter adds do_not_allow as well, for code that calls
+ * map_meta_cap() with its own file_mod_allowed handling.
+ *
  * @package WTSA
  */
 
@@ -16,6 +25,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WTSA_Fixer_Disable_File_Editing extends WTSA_Fixer_Base {
 
 	/**
+	 * The one option of this fix.
+	 *
+	 * @var string
+	 */
+	const OPTION = 'wtsa_file_editing_disabled';
+
+	/**
 	 * Get action slug.
 	 *
 	 * @return string
@@ -25,12 +41,30 @@ class WTSA_Fixer_Disable_File_Editing extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * Card label.
+	 *
+	 * @return string
+	 */
+	public function get_label() {
+		return __( 'Disable File Editor', 'technical-site-auditor' );
+	}
+
+	/**
 	 * Get description.
 	 *
 	 * @return string
 	 */
 	public function get_description() {
-		return __( 'Disable theme and plugin file editor in admin', 'technical-site-auditor' );
+		return __( 'Remove Appearance → Theme File Editor and Plugins → Plugin File Editor for every user, including super admins on multisite - the same effect as DISALLOW_FILE_EDIT in wp-config.php. Plugin and theme updates and installs keep working.', 'technical-site-auditor' );
+	}
+
+	/**
+	 * Optimize page description.
+	 *
+	 * @return string
+	 */
+	public function get_optimizer_description() {
+		return __( 'Disable the theme and plugin file editors for every user (same effect as DISALLOW_FILE_EDIT).', 'technical-site-auditor' );
 	}
 
 	/**
@@ -52,37 +86,48 @@ class WTSA_Fixer_Disable_File_Editing extends WTSA_Fixer_Base {
 	}
 
 	/**
+	 * The canonical option.
+	 *
+	 * @return string
+	 */
+	public function get_option_name() {
+		return self::OPTION;
+	}
+
+	/**
+	 * Whether a wp-config.php constant already disables the editors.
+	 *
+	 * @return bool
+	 */
+	private function disabled_by_constant() {
+		return ( defined( 'DISALLOW_FILE_EDIT' ) && DISALLOW_FILE_EDIT )
+			|| ( defined( 'DISALLOW_FILE_MODS' ) && DISALLOW_FILE_MODS );
+	}
+
+	/**
 	 * Check if can apply.
 	 *
 	 * @return bool
 	 */
 	public function can_apply() {
-		// Can apply if file editing is currently enabled and not already fixed.
-		if ( $this->is_active() ) {
-			return false;
-		}
-		return ! defined( 'DISALLOW_FILE_EDIT' ) || ! DISALLOW_FILE_EDIT;
+		return ! $this->is_active() && ! $this->disabled_by_constant();
 	}
 
 	/**
-	 * Check if file editing is already disabled.
-	 *
-	 * @return bool
-	 */
-	public function is_active() {
-		// Check our option or the constant.
-		return parent::is_active()
-			|| get_option( 'wtsa_file_editing_disabled' )
-			|| ( defined( 'DISALLOW_FILE_EDIT' ) && DISALLOW_FILE_EDIT );
-	}
-
-	/**
-	 * Get legacy option name.
+	 * Reason when can_apply() is false.
 	 *
 	 * @return string
 	 */
-	public function get_legacy_option_name() {
-		return 'wtsa_file_editing_disabled';
+	protected function get_cannot_apply_reason() {
+		if ( $this->is_active() ) {
+			return __( 'Already active - the theme and plugin file editors are disabled.', 'technical-site-auditor' );
+		}
+
+		if ( $this->disabled_by_constant() ) {
+			return __( 'Nothing to do - wp-config.php already disables the file editors (DISALLOW_FILE_EDIT or DISALLOW_FILE_MODS).', 'technical-site-auditor' );
+		}
+
+		return '';
 	}
 
 	/**
@@ -91,27 +136,29 @@ class WTSA_Fixer_Disable_File_Editing extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function apply() {
+		update_option( self::OPTION, 1 );
+
 		$backup_id = $this->backup->create_backup(
 			'option',
 			$this->get_action(),
 			$this->get_description(),
-			array( 'was_enabled' => true ),
+			array( 'option' => self::OPTION ),
 			1,
 			true
 		);
 
 		if ( ! $backup_id ) {
+			delete_option( self::OPTION );
+
 			return array(
 				'success' => false,
-				'message' => __( 'Failed to create backup.', 'technical-site-auditor' ),
+				'message' => __( 'Could not record the undo information, so the change was not made. Please try again.', 'technical-site-auditor' ),
 			);
 		}
 
-		update_option( 'wtsa_file_editing_disabled', true );
-
 		return array(
 			'success'   => true,
-			'message'   => __( 'File editing disabled. Note: For permanent effect, add DISALLOW_FILE_EDIT to wp-config.php', 'technical-site-auditor' ),
+			'message'   => __( 'The theme and plugin file editors are disabled for every user, including super admins. Updates and installs keep working. The setting lives in this plugin: if you deactivate it, the editors come back - add define( \'DISALLOW_FILE_EDIT\', true ); to wp-config.php for a permanent setting. This can be undone from Fixes → Applied & history.', 'technical-site-auditor' ),
 			'backup_id' => $backup_id,
 		);
 	}
@@ -123,34 +170,63 @@ class WTSA_Fixer_Disable_File_Editing extends WTSA_Fixer_Base {
 	 * @return array
 	 */
 	public function revert( $backup_data ) {
-		delete_option( 'wtsa_file_editing_disabled' );
+		delete_option( self::OPTION );
+
+		$message = $this->disabled_by_constant()
+			? __( 'This plugin no longer disables the file editors. They stay disabled because wp-config.php sets DISALLOW_FILE_EDIT or DISALLOW_FILE_MODS.', 'technical-site-auditor' )
+			: __( 'The theme and plugin file editors are available again.', 'technical-site-auditor' );
 
 		return array(
 			'success' => true,
-			'message' => __( 'File editing re-enabled.', 'technical-site-auditor' ),
+			'message' => $message,
 		);
 	}
-}
 
-// Hook to filter capabilities when option is set.
-add_filter( 'user_has_cap', 'wtsa_filter_file_editing_cap', 10, 3 );
+	/**
+	 * Deleting the option is the complete undo.
+	 *
+	 * @return bool
+	 */
+	public function can_revert_without_backup() {
+		return true;
+	}
+}
 
 /**
- * Remove file editing capabilities.
+ * Answer file_mod_allowed with false for the file-editor context.
  *
- * @param array $allcaps All capabilities.
- * @param array $caps    Required capabilities.
- * @param array $args    Arguments.
- * @return array
+ * core's map_meta_cap() asks wp_is_file_mod_allowed( 'capability_edit_themes' )
+ * for edit_themes / edit_plugins / edit_files only, so updates and installs
+ * (other contexts) are unaffected.
+ *
+ * @param bool   $allowed Whether file modifications are allowed.
+ * @param string $context The usage context.
+ * @return bool
  */
-function wtsa_filter_file_editing_cap( $allcaps, $caps, $args ) {
-	if ( get_option( 'wtsa_file_editing_disabled' ) ) {
-		$edit_caps = array( 'edit_themes', 'edit_plugins', 'edit_files' );
-		foreach ( $edit_caps as $cap ) {
-			if ( isset( $allcaps[ $cap ] ) ) {
-				$allcaps[ $cap ] = false;
-			}
-		}
+function wtsa_filter_file_editing_mod_allowed( $allowed, $context ) {
+	if ( 'capability_edit_themes' === $context && get_option( 'wtsa_file_editing_disabled' ) ) {
+		return false;
 	}
-	return $allcaps;
+
+	return $allowed;
 }
+
+/**
+ * Add do_not_allow to the three file-editor capabilities.
+ *
+ * do_not_allow is honoured for super admins too (WP_User::has_cap()).
+ *
+ * @param string[] $caps Primitive capabilities.
+ * @param string   $cap  Capability being checked.
+ * @return string[]
+ */
+function wtsa_filter_file_editing_meta_cap( $caps, $cap ) {
+	if ( in_array( $cap, array( 'edit_themes', 'edit_plugins', 'edit_files' ), true ) && get_option( 'wtsa_file_editing_disabled' ) ) {
+		$caps[] = 'do_not_allow';
+	}
+
+	return $caps;
+}
+
+add_filter( 'file_mod_allowed', 'wtsa_filter_file_editing_mod_allowed', 10, 2 );
+add_filter( 'map_meta_cap', 'wtsa_filter_file_editing_meta_cap', 10, 2 );

@@ -1,2371 +1,1484 @@
 /**
- * TSA Admin JavaScript
+ * Technical Site Auditor - admin JavaScript.
  *
- * @package TSA
+ * No alert(), confirm() or location.reload(): feedback is an inline notice,
+ * questions are asked in an accessible dialog (TSA.confirm), and lists are
+ * updated in place. Every visible string comes from wtsaAdmin.strings.
+ *
+ * Features register themselves with TSA.feature(); Pro-only features sit in
+ * PREMIUM blocks together with their own bindings, so the free build never
+ * references a method it does not have.
+ *
+ * @package WTSA
  */
 
-(function($) {
+(function ($) {
 	'use strict';
 
-	var TSA = {
-		scanId: null,
-		pollInterval: null,
-		pollTimeout: null,
-		isPolling: false,
-		errorCount: 0,
-		lastProgress: 0, // Track progress to detect if we're stuck
-		backupId: null,
-		backupPollInterval: null,
-		restoreId: null,
-		restorePollInterval: null,
+	var cfg = window.wtsaAdmin || { ajaxUrl: '', nonce: '', strings: {}, urls: {} };
+	var S = cfg.strings || {};
 
-		/**
-		 * Initialize.
-		 */
-		init: function() {
-			this.bindEvents();
-			this.checkRunningScan();
-		},
+	// =====================================================================
+	// Helpers
+	// =====================================================================
 
-		/**
-		 * Bind events.
-		 */
-		bindEvents: function() {
-			var self = this;
+	/**
+	 * Escape a value for insertion into HTML.
+	 *
+	 * @param {*} value Value.
+	 * @return {string}
+	 */
+	function esc(value) {
+		return $('<div>').text(value === undefined || value === null ? '' : String(value)).html();
+	}
 
-			// Scan controls
-			$('#wtsa-start-scan').on('click', this.startScan.bind(this));
-			$('#wtsa-cancel-scan').on('click', this.cancelScan.bind(this));
-			$('#wtsa-new-scan').on('click', this.resetScan.bind(this));
+	/**
+	 * Minimal sprintf: %s, %d and numbered %1$s / %2$d.
+	 *
+	 * @param {string} format Format.
+	 * @return {string}
+	 */
+	function sprintf(format) {
+		var args = Array.prototype.slice.call(arguments, 1);
+		var index = 0;
 
-			// Settings
-			$('#wtsa-settings-form').on('submit', this.saveSettings.bind(this));
-
-			// Issues - use event delegation for dynamic content
-			$(document).on('click', '.tsa-mark-fixed', function(e) {
-				self.markFixed(e);
-			});
-			$(document).on('click', '.tsa-mark-ignored', function(e) {
-				self.markIgnored(e);
-			});
-
-			// Auto-Fix button
-			$(document).on('click', '.tsa-apply-fix', function(e) {
-				self.applyFix(e);
-			});
-
-			// Grouped issues toggle - use event delegation
-			$(document).on('click', '.tsa-url-header', function(e) {
-				self.toggleUrlGroup(e);
-			});
-
-			// Issue Type view - toggle group
-			$(document).on('click', '.tsa-type-header', function(e) {
-				// Don't toggle if clicking a button
-				if ($(e.target).closest('button').length) {
-					return;
-				}
-				self.toggleTypeGroup(e);
-			});
-
-			// Issue Type view - bulk actions
-			$(document).on('click', '.tsa-bulk-fix', function(e) {
-				self.bulkFix(e);
-			});
-			$(document).on('click', '.tsa-bulk-mark-fixed', function(e) {
-				self.bulkMarkFixed(e);
-			});
-			$(document).on('click', '.tsa-bulk-ignore', function(e) {
-				self.bulkIgnore(e);
-			});
-			$(document).on('click', '.tsa-bulk-restore', function(e) {
-				self.bulkRestore(e);
-			});
-			$(document).on('click', '.tsa-bulk-reopen', function(e) {
-				self.bulkReopen(e);
-			});
-
-			// Site-wide issue actions
-			$(document).on('click', '.tsa-mark-fixed-sitewide', function(e) {
-				self.markFixedSitewide(e);
-			});
-			$(document).on('click', '.tsa-mark-ignored-sitewide', function(e) {
-				self.markIgnoredSitewide(e);
-			});
-			$(document).on('click', '.tsa-restore-sitewide', function(e) {
-				self.restoreSitewide(e);
-			});
-			$(document).on('click', '.tsa-restore', function(e) {
-				self.restoreIssue(e);
-			});
-			$(document).on('click', '.tsa-reopen-sitewide', function(e) {
-				self.reopenSitewide(e);
-			});
-			$(document).on('click', '.tsa-reopen', function(e) {
-				self.reopenIssue(e);
-			});
-
-			// Backup warning
-			$(document).on('click', '#wtsa-create-quick-backup', function(e) {
-				self.createQuickBackup(e);
-			});
-			$(document).on('click', '.tsa-dismiss-backup-warning', function(e) {
-				self.dismissBackupWarning(e);
-			});
-
-			// Issue toggle buttons (How to fix / Why this matters)
-			$(document).on('click', '.tsa-toggle-fix-btn', function(e) {
-				e.preventDefault();
-				var $btn = $(this);
-				var $cell = $btn.closest('td');
-				var $panel = $cell.find('.tsa-fix-guidance');
-				$panel.slideToggle(200);
-				$btn.toggleClass('tsa-btn-active');
-			});
-
-			$(document).on('click', '.tsa-toggle-details-btn', function(e) {
-				e.preventDefault();
-				var $btn = $(this);
-				var $cell = $btn.closest('td');
-				var $panel = $cell.find('.tsa-issue-details');
-				$panel.slideToggle(200);
-				$btn.toggleClass('tsa-btn-active');
-			});
-
-			// Legacy support for old button class
-			$(document).on('click', '.tsa-show-details-btn', function(e) {
-				e.preventDefault();
-				var $btn = $(this);
-				var $details = $btn.next('.tsa-issue-details');
-				$details.slideToggle(200);
-				$btn.toggleClass('tsa-details-open');
-			});
-
-			// License
-			$('#wtsa-license-form').on('submit', this.activateLicense.bind(this));
-			$('#wtsa-deactivate-license').on('click', this.deactivateLicense.bind(this));
-
-			// Debug logging
-			$('#wtsa-clear-log').on('click', this.clearLog.bind(this));
-
-			// Server recommendations
-			$(document).on('click', '.tsa-apply-recommendation', function(e) {
-				self.applyRecommendation(e);
-			});
-			$(document).on('click', '.tsa-apply-all-recommendations', function(e) {
-				self.applyAllRecommendations(e);
-			});
-
-			// Full backup system
-			$('#wtsa-create-backup-form').on('submit', this.createBackup.bind(this));
-			$(document).on('click', '.tsa-restore-backup', function(e) {
-				self.startRestore(e);
-			});
-			$(document).on('click', '.tsa-delete-backup', function(e) {
-				self.deleteBackup(e);
-			});
-		},
-
-		/**
-		 * Check for running scan on page load.
-		 */
-		checkRunningScan: function() {
-			var $running = $('#wtsa-scan-running');
-			if ($running.is(':visible')) {
-				this.scanId = $running.data('scan-id');
-				if (this.scanId) {
-					this.pollProgress();
-				}
-			}
-		},
-
-		/**
-		 * Start a new scan.
-		 */
-		startScan: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $('#wtsa-start-scan');
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.scanning);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_start_scan',
-					nonce: wtsaAdmin.nonce
-				},
-				success: function(response) {
-					if (response.success) {
-						self.scanId = response.data.scan_id;
-						self.showRunning();
-						self.pollProgress();
-					} else {
-						alert(response.data.message || wtsaAdmin.strings.error);
-						$btn.prop('disabled', false).text('Start Scan');
-					}
-				},
-				error: function() {
-					alert(wtsaAdmin.strings.error);
-					$btn.prop('disabled', false).text('Start Scan');
-				}
-			});
-		},
-
-		/**
-		 * Poll for scan progress.
-		 * Uses sequential polling (waits for response before next request)
-		 * to prevent overwhelming the server.
-		 */
-		pollProgress: function() {
-			var self = this;
-			this.errorCount = 0;
-			this.lastProgress = 0;
-			this.isPolling = true;
-			this.pollNext();
-		},
-
-		/**
-		 * Execute next poll request.
-		 * Only sends a new request after the previous one completes.
-		 */
-		pollNext: function() {
-			var self = this;
-
-			// Don't poll if stopped
-			if (!this.isPolling || !this.scanId) {
-				return;
+		return String(format || '').replace(/%(?:(\d+)\$)?([sd%])/g, function (match, position, type) {
+			if (type === '%') {
+				return '%';
 			}
 
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				timeout: 60000, // 60 second timeout
-				data: {
-					action: 'wtsa_get_progress',
-					nonce: wtsaAdmin.nonce,
-					scan_id: self.scanId
-				},
-				success: function(response) {
-					if (response.success) {
-						var currentProgress = response.data.scanned_urls || 0;
+			var value = position ? args[parseInt(position, 10) - 1] : args[index++];
 
-						// Check if progress was made
-						if (currentProgress > self.lastProgress) {
-							// Progress! Reset error count
-							if (self.errorCount > 0) {
-								$('#wtsa-progress-detail').text('Recovered - continuing scan...');
-							}
-							self.errorCount = 0;
-							self.lastProgress = currentProgress;
-						}
-
-						self.updateProgress(response.data);
-
-						if (response.data.status === 'completed' || response.data.status === 'failed' || response.data.status === 'cancelled') {
-							self.stopPolling();
-							if (response.data.status === 'completed') {
-								self.showComplete(response.data);
-							}
-							return;
-						}
-
-						// If rate limited, wait longer before next poll
-						if (response.data.rate_limited) {
-							$('#wtsa-progress-detail').text('Server busy, waiting 10 seconds...');
-							if (self.isPolling) {
-								self.pollTimeout = setTimeout(function() {
-									self.pollNext();
-								}, 10000);
-							}
-							return;
-						}
-					}
-
-					// Wait before next poll (only if still polling)
-					if (self.isPolling) {
-						self.pollTimeout = setTimeout(function() {
-							self.pollNext();
-						}, 2000);
-					}
-				},
-				error: function(xhr) {
-					self.errorCount++;
-
-					// Short delay - server will skip failed URLs automatically after 1 failure
-					var retryDelay = Math.min(2000 + (self.errorCount * 500), 5000);
-
-					// Simple message
-					var message = 'Waiting for server...';
-					if (self.errorCount >= 2) {
-						message = 'Processing slow page, will skip if needed...';
-					}
-					$('#wtsa-progress-detail').text(message);
-
-					// Always continue - scan will complete automatically
-					if (self.isPolling) {
-						self.pollTimeout = setTimeout(function() {
-							self.pollNext();
-						}, retryDelay);
-					}
-				}
-			});
-		},
-
-		/**
-		 * Stop polling.
-		 */
-		stopPolling: function() {
-			this.isPolling = false;
-			if (this.pollInterval) {
-				clearInterval(this.pollInterval);
-				this.pollInterval = null;
-			}
-			if (this.pollTimeout) {
-				clearTimeout(this.pollTimeout);
-				this.pollTimeout = null;
-			}
-		},
-
-		/**
-		 * Update progress display.
-		 */
-		updateProgress: function(data) {
-			var percent = data.progress || 0;
-			$('.tsa-progress-fill').css('width', percent + '%');
-			$('#wtsa-progress-percent').text(percent + '%');
-
-			var detail = data.scanned_urls + ' / ' + data.total_urls + ' URLs';
-			if (data.failed_count && data.failed_count > 0) {
-				detail += ' (' + data.failed_count + ' skipped)';
-			}
-			$('#wtsa-progress-detail').text(detail);
-
-			// Show current URL being processed (helps identify problem URLs)
-			if (data.problem_url && data.status === 'running') {
-				var $currentUrl = $('#wtsa-current-url');
-				if ($currentUrl.length === 0) {
-					$('#wtsa-progress-detail').after(
-						'<div id="wtsa-current-url" class="description" style="margin-top: 5px; font-size: 11px; color: #666;">' +
-						'<span class="dashicons dashicons-admin-links" style="font-size: 14px; vertical-align: middle;"></span> ' +
-						'<span class="url-text"></span></div>'
-					);
-					$currentUrl = $('#wtsa-current-url');
-				}
-				// Truncate long URLs for display
-				var displayUrl = data.problem_url.length > 60 ? data.problem_url.substring(0, 57) + '...' : data.problem_url;
-				$currentUrl.find('.url-text').text(displayUrl);
-			}
-		},
-
-		/**
-		 * Show running state.
-		 */
-		showRunning: function() {
-			$('#wtsa-scan-idle').hide();
-			$('#wtsa-scan-complete').hide();
-			$('#wtsa-scan-running').show();
-		},
-
-		/**
-		 * Show complete state.
-		 */
-		showComplete: function(data) {
-			$('#wtsa-scan-running').hide();
-
-			var summary = data.scanned_urls + ' URLs scanned, ' + data.issues_found + ' issues found';
-			if (data.failed_count && data.failed_count > 0) {
-				summary += ', ' + data.failed_count + ' URL(s) could not be scanned';
-			}
-			$('#wtsa-results-summary').text(summary);
-
-			// Show failed URLs if any
-			if (data.failed_urls && data.failed_urls.length > 0) {
-				var $list = $('#wtsa-failed-urls-list');
-				$list.empty();
-
-				data.failed_urls.forEach(function(item) {
-					var url = typeof item === 'string' ? item : item.url;
-					$list.append('<li><code style="word-break: break-all;">' + $('<div>').text(url).html() + '</code></li>');
-				});
-
-				$('#wtsa-failed-urls-section').show();
-			} else {
-				$('#wtsa-failed-urls-section').hide();
+			if (type === 'd') {
+				value = parseInt(value, 10) || 0;
 			}
 
-			$('#wtsa-scan-complete').show();
-		},
+			return value === undefined ? '' : String(value);
+		});
+	}
 
-		/**
-		 * Reset to idle state.
-		 */
-		resetScan: function() {
-			this.scanId = null;
-			this.errorCount = 0;
-			this.lastProgress = 0;
-			$('.tsa-progress-fill').css('width', '0%');
-			$('#wtsa-progress-percent').text('0%');
-			$('#wtsa-progress-detail').text('Initializing...');
-			$('#wtsa-current-url').remove();
-			$('#wtsa-failed-urls-section').hide();
-			$('#wtsa-failed-urls-list').empty();
-			$('#wtsa-scan-complete').hide();
-			$('#wtsa-scan-running').hide();
-			$('#wtsa-scan-idle').show();
-			$('#wtsa-start-scan').prop('disabled', false).text('Start Scan');
-		},
-
-		/**
-		 * Cancel running scan.
-		 */
-		cancelScan: function(e) {
-			e.preventDefault();
-
-			if (!confirm(wtsaAdmin.strings.confirm)) {
-				return;
+	/**
+	 * The message of an AJAX response, whatever its shape.
+	 *
+	 * @param {*}      response Response.
+	 * @param {string} fallback Fallback text.
+	 * @return {string}
+	 */
+	function messageOf(response, fallback) {
+		if (response && response.data) {
+			if (typeof response.data === 'string') {
+				return response.data;
 			}
 
-			var self = this;
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_cancel_scan',
-					nonce: wtsaAdmin.nonce,
-					scan_id: this.scanId
-				},
-				success: function(response) {
-					self.stopPolling();
-					self.resetScan();
-				}
-			});
-		},
-
-		/**
-		 * Save settings.
-		 */
-		saveSettings: function(e) {
-			e.preventDefault();
-
-			var $btn = $('#wtsa-save-settings');
-			var $status = $('#wtsa-settings-status');
-			var $form = $('#wtsa-settings-form');
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.saving);
-			$status.text('');
-
-			// Collect form data
-			var formData = {
-				action: 'wtsa_save_settings',
-				nonce: wtsaAdmin.nonce,
-				settings: {},
-				thresholds: {},
-				active_checkers: {},
-				schedule: {}
-			};
-
-			// Settings
-			$form.find('[name^="settings"]').each(function() {
-				var name = $(this).attr('name').match(/\[([^\]]+)\]/g);
-				if (name) {
-					var key = name[0].replace(/[\[\]]/g, '');
-					if ($(this).is(':checkbox')) {
-						if (!formData.settings[key]) {
-							formData.settings[key] = [];
-						}
-						if ($(this).is(':checked')) {
-							formData.settings[key].push($(this).val());
-						}
-					} else {
-						formData.settings[key] = $(this).val();
-					}
-				}
-			});
-
-			// Thresholds
-			$form.find('[name^="thresholds"]').each(function() {
-				var name = $(this).attr('name').match(/\[([^\]]+)\]/);
-				if (name) {
-					formData.thresholds[name[1]] = $(this).val();
-				}
-			});
-
-			// Active checkers
-			$form.find('[name^="active_checkers"]').each(function() {
-				var name = $(this).attr('name').match(/\[([^\]]+)\]/);
-				if (name) {
-					formData.active_checkers[name[1]] = $(this).is(':checked') ? 1 : 0;
-				}
-			});
-
-			// Schedule settings (premium)
-			$form.find('[name^="schedule"]').each(function() {
-				var name = $(this).attr('name').match(/\[([^\]]+)\]/);
-				if (name) {
-					var key = name[1];
-					if ($(this).is(':checkbox')) {
-						formData.schedule[key] = $(this).is(':checked') ? 1 : 0;
-					} else {
-						formData.schedule[key] = $(this).val();
-					}
-				}
-			});
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: formData,
-				success: function(response) {
-					$btn.prop('disabled', false).text('Save Settings');
-					if (response.success) {
-						$status.text(wtsaAdmin.strings.saved);
-					} else {
-						$status.css('color', '#dc3232').text(response.data.message || wtsaAdmin.strings.error);
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false).text('Save Settings');
-					$status.css('color', '#dc3232').text(wtsaAdmin.strings.error);
-				}
-			});
-		},
-
-		/**
-		 * Toggle URL group (expand/collapse issues).
-		 */
-		toggleUrlGroup: function(e) {
-			// Don't toggle if clicking on a link
-			if ($(e.target).is('a') || $(e.target).closest('a').length) {
-				return;
+			if (response.data.message) {
+				return response.data.message;
 			}
+		}
 
-			var $header = $(e.currentTarget);
-			var $group = $header.closest('.tsa-url-group');
-			var $issues = $group.find('.tsa-url-issues');
+		return fallback || S.error;
+	}
 
-			$group.toggleClass('expanded');
-			$issues.slideToggle(200);
-		},
+	/**
+	 * POST to admin-ajax with the nonce.
+	 *
+	 * @param {string} action AJAX action.
+	 * @param {Object|string} data Extra data (object, or a serialized form).
+	 * @param {Object} opts   Extra $.ajax options.
+	 * @return {jqXHR}
+	 */
+	function post(action, data, opts) {
+		var payload = typeof data === 'string'
+			? $.param({ action: action, nonce: cfg.nonce }) + (data ? '&' + data : '')
+			: $.extend({ action: action, nonce: cfg.nonce }, data || {});
 
-		/**
-		 * Mark issue as fixed.
-		 */
-		markFixed: function(e) {
-			e.preventDefault();
+		return $.ajax($.extend({
+			url: cfg.ajaxUrl,
+			type: 'POST',
+			dataType: 'json',
+			data: payload
+		}, opts || {}));
+	}
 
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var issueId = $btn.data('issue-id');
-			var $row = $btn.closest('tr');
+	/**
+	 * Announce a message to screen readers.
+	 *
+	 * @param {string} message Message.
+	 * @param {string} politeness polite|assertive.
+	 */
+	function speak(message, politeness) {
+		if (window.wp && window.wp.a11y && typeof window.wp.a11y.speak === 'function') {
+			window.wp.a11y.speak(message, politeness || 'polite');
+		}
+	}
 
-			$btn.prop('disabled', true);
+	/**
+	 * Set a progress bar.
+	 *
+	 * @param {jQuery} $bar    .tsa-progress element.
+	 * @param {number} percent 0-100.
+	 */
+	function setProgress($bar, percent) {
+		percent = Math.max(0, Math.min(100, parseInt(percent, 10) || 0));
+		$bar.attr('aria-valuenow', percent);
+		$bar.find('.tsa-progress__fill').css('width', percent + '%').attr('data-progress', percent);
+	}
 
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_mark_fixed',
-					nonce: wtsaAdmin.nonce,
-					issue_id: issueId
-				},
-				success: function(response) {
-					if (response.success) {
-						self.removeIssueRow($row);
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || wtsaAdmin.strings.error);
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error);
-				}
-			});
-		},
+	/**
+	 * A link that reloads the current list.
+	 *
+	 * @return {Object}
+	 */
+	function reloadLink() {
+		return { text: S.reloadList, href: window.location.href };
+	}
 
-		/**
-		 * Mark issue as ignored.
-		 */
-		markIgnored: function(e) {
-			e.preventDefault();
+	// =====================================================================
+	// Notices
+	// =====================================================================
 
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var issueId = $btn.data('issue-id');
-			var $row = $btn.closest('tr');
+	/**
+	 * Show a WordPress-style notice at the top of the page.
+	 *
+	 * @param {string} message Message.
+	 * @param {string} type    success|error|warning|info.
+	 * @param {Object} extra   { warning, reason, link: {text, href} }.
+	 * @return {jQuery}
+	 */
+	function notice(message, type, extra) {
+		extra = extra || {};
+		type = type || 'info';
 
-			$btn.prop('disabled', true);
+		var $region = $('#wtsa-notices');
 
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_mark_ignored',
-					nonce: wtsaAdmin.nonce,
-					issue_id: issueId
-				},
-				success: function(response) {
-					if (response.success) {
-						self.removeIssueRow($row);
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || wtsaAdmin.strings.error);
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error);
-				}
-			});
-		},
+		if (!$region.length) {
+			$region = $('<div id="wtsa-notices" class="tsa-notices" aria-live="polite"></div>');
+			$('.wrap h1').first().after($region);
+		}
 
-		/**
-		 * Apply auto-fix for an issue.
-		 */
-		applyFix: function(e) {
-			e.preventDefault();
+		var html = '<p>' + esc(message) + '</p>';
 
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var issueId = $btn.data('issue-id');
-			var issueType = $btn.data('issue-type');
-			var $row = $btn.closest('tr');
+		if (extra.reason && extra.reason !== message) {
+			html += '<p>' + esc(extra.reason) + '</p>';
+		}
 
-			if (!issueType) {
-				alert('No fix available for this issue type.');
-				return;
-			}
+		if (extra.warning) {
+			html += '<p class="tsa-notice-warning"><strong>' + esc(extra.warning) + '</strong></p>';
+		}
 
-			// Confirm before applying
-			if (!confirm('Apply auto-fix for this issue? A backup will be created automatically.')) {
-				return;
-			}
+		if (extra.link && extra.link.href) {
+			html += '<p><a href="' + esc(extra.link.href) + '">' + esc(extra.link.text) + '</a></p>';
+		}
 
-			$btn.prop('disabled', true).text('Fixing...');
+		var $notice = $('<div class="notice notice-' + esc(type) + ' inline is-dismissible tsa-notice">' + html +
+			'<button type="button" class="notice-dismiss"><span class="screen-reader-text">' + esc(S.dismiss) + '</span></button></div>');
 
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_apply_fix_for_issue',
-					nonce: wtsaAdmin.nonce,
-					issue_id: issueId,
-					issue_type: issueType
-				},
-				success: function(response) {
-					if (response.success) {
-						// Mark the row as fixed
-						self.removeIssueRow($row);
+		$region.prepend($notice);
+		speak([message, extra.warning || ''].join(' '), type === 'error' ? 'assertive' : 'polite');
 
-						// Show success message
-						if (response.data && response.data.message) {
-							self.showNotice(response.data.message, 'success');
-						}
-					} else {
-						$btn.prop('disabled', false).text('Auto-Fix');
-						var message = response.data;
-						if (typeof response.data === 'object' && response.data.message) {
-							message = response.data.message;
-						}
-						alert(message || 'Fix failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false).text('Auto-Fix');
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
+		return $notice;
+	}
 
-		/**
-		 * Show a notice message.
-		 */
-		showNotice: function(message, type) {
-			var $notice = $('<div class="notice notice-' + type + ' is-dismissible"><p>' + message + '</p></div>');
-			$('.wrap h1').first().after($notice);
+	$(document).on('click', '.tsa-notice .notice-dismiss', function () {
+		$(this).closest('.tsa-notice').remove();
+	});
 
-			// Auto-dismiss after 5 seconds
-			setTimeout(function() {
-				$notice.fadeOut(function() {
-					$(this).remove();
-				});
-			}, 5000);
-		},
+	/**
+	 * Show a short status inside a row or card.
+	 *
+	 * @param {jQuery} $scope  Row, card or group.
+	 * @param {string} message Message.
+	 * @param {string} type    success|error|info.
+	 */
+	function rowStatus($scope, message, type) {
+		var $status = $scope.find('.tsa-row-status').first();
+
+		if (!$status.length) {
+			$status = $('<div class="tsa-row-status" role="status"></div>').appendTo($scope);
+		}
+
+		$status.attr('data-type', type || 'info').text(message);
+	}
+
+	/**
+	 * Notice for a fixer result: message plus warning/reason.
+	 *
+	 * @param {Object}  response AJAX response.
+	 * @param {boolean} ok       Success.
+	 * @return {jQuery}
+	 */
+	function fixNotice(response, ok) {
+		var data = (response && typeof response.data === 'object') ? response.data : {};
+
+		return notice(messageOf(response, ok ? S.applied : S.error), ok ? (data.warning ? 'warning' : 'success') : 'error', {
+			warning: data.warning,
+			reason: data.reason
+		});
+	}
+
+	// =====================================================================
+	// Dialogs (focus trap, Esc, role=dialog)
+	// =====================================================================
+
+	var Dialog = {
+		stack: [],
 
 		/**
-		 * Toggle issue type group in "By Issue Type" view.
-		 */
-		toggleTypeGroup: function(e) {
-			e.preventDefault();
-
-			var $header = $(e.currentTarget);
-			var $group = $header.closest('.tsa-type-group');
-			var $details = $group.find('.tsa-type-details');
-
-			$group.toggleClass('expanded');
-			$details.slideToggle(200);
-		},
-
-		/**
-		 * Bulk auto-fix all issues of a type.
-		 */
-		bulkFix: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $group = $btn.closest('.tsa-type-group');
-			var issueType = $btn.data('issue-type');
-			var issueIds = $group.data('issue-ids');
-
-			if (!issueType || !issueIds || !issueIds.length) {
-				alert('No issues to fix.');
-				return;
-			}
-
-			if (!confirm('Apply auto-fix for all ' + issueIds.length + ' occurrences of this issue? A backup will be created automatically.')) {
-				return;
-			}
-
-			$btn.prop('disabled', true).text('Fixing...');
-
-			// First apply the fix (which is site-wide)
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_apply_fix_for_issue',
-					nonce: wtsaAdmin.nonce,
-					issue_id: issueIds[0],
-					issue_type: issueType
-				},
-				success: function(response) {
-					if (response.success) {
-						// Now mark all issues as fixed
-						self.bulkMarkIssues(issueIds, 'wtsa_bulk_fix', $group, response.data.message);
-					} else {
-						$btn.prop('disabled', false).text('Auto-Fix All');
-						var message = typeof response.data === 'object' ? response.data.message : response.data;
-						alert(message || 'Fix failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false).text('Auto-Fix All');
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Bulk mark all issues of a type as fixed.
-		 */
-		bulkMarkFixed: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $group = $btn.closest('.tsa-type-group');
-			var issueIds = $group.data('issue-ids');
-
-			if (!issueIds || !issueIds.length) {
-				alert('No issues to mark.');
-				return;
-			}
-
-			if (!confirm('Mark all ' + issueIds.length + ' occurrences as fixed?')) {
-				return;
-			}
-
-			$btn.prop('disabled', true);
-			self.bulkMarkIssues(issueIds, 'wtsa_bulk_fix', $group);
-		},
-
-		/**
-		 * Bulk ignore all issues of a type.
-		 */
-		bulkIgnore: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $group = $btn.closest('.tsa-type-group');
-			var issueIds = $group.data('issue-ids');
-
-			if (!issueIds || !issueIds.length) {
-				alert('No issues to ignore.');
-				return;
-			}
-
-			if (!confirm('Ignore all ' + issueIds.length + ' occurrences of this issue?')) {
-				return;
-			}
-
-			$btn.prop('disabled', true);
-			self.bulkMarkIssues(issueIds, 'wtsa_bulk_ignore', $group);
-		},
-
-		/**
-		 * Bulk restore all ignored issues of a type.
-		 */
-		bulkRestore: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $group = $btn.closest('.tsa-type-group');
-			var issueIds = $group.data('issue-ids');
-
-			if (!issueIds || !issueIds.length) {
-				alert('No issues to restore.');
-				return;
-			}
-
-			if (!confirm('Restore all ' + issueIds.length + ' occurrences of this issue?')) {
-				return;
-			}
-
-			$btn.prop('disabled', true);
-			self.bulkMarkIssues(issueIds, 'wtsa_bulk_unignore', $group);
-		},
-
-		/**
-		 * Bulk reopen all fixed issues of a type.
-		 */
-		bulkReopen: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $group = $btn.closest('.tsa-type-group');
-			var issueIds = $group.data('issue-ids');
-
-			if (!issueIds || !issueIds.length) {
-				alert('No issues to reopen.');
-				return;
-			}
-
-			if (!confirm('Reopen all ' + issueIds.length + ' occurrences of this issue?')) {
-				return;
-			}
-
-			$btn.prop('disabled', true);
-			self.bulkMarkIssues(issueIds, 'wtsa_bulk_unfixed', $group);
-		},
-
-		/**
-		 * Helper: Mark multiple issues via AJAX.
-		 */
-		bulkMarkIssues: function(issueIds, action, $group, successMessage) {
-			var self = this;
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: action,
-					nonce: wtsaAdmin.nonce,
-					issue_ids: issueIds
-				},
-				success: function(response) {
-					if (response.success) {
-						// Remove the entire group
-						$group.fadeOut(200, function() {
-							$(this).remove();
-
-							// Check if there are any groups left
-							if ($('.tsa-type-group').length === 0) {
-								$('.tsa-issues-by-type').html(
-									'<div class="tsa-notice tsa-notice-success" style="margin: 20px;"><p>' +
-									(wtsaAdmin.strings.noIssues || 'No issues found.') +
-									'</p></div>'
-								);
-							}
-						});
-
-						// Show success message
-						var message = successMessage || (response.data && response.data.message);
-						if (message) {
-							self.showNotice(message, 'success');
-						}
-					} else {
-						$group.find('button').prop('disabled', false);
-						var message = typeof response.data === 'object' ? response.data.message : response.data;
-						alert(message || 'Action failed.');
-					}
-				},
-				error: function() {
-					$group.find('button').prop('disabled', false);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Mark site-wide issue as fixed (all occurrences).
-		 */
-		markFixedSitewide: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $row = $btn.closest('tr');
-			var issueIds = $row.data('issue-ids');
-
-			if (!issueIds || !issueIds.length) {
-				// Single issue fallback
-				var singleId = $row.data('issue-id');
-				if (singleId) {
-					issueIds = [singleId];
-				} else {
-					alert('No issues to mark.');
-					return;
-				}
-			}
-
-			$btn.prop('disabled', true);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_bulk_fix',
-					nonce: wtsaAdmin.nonce,
-					issue_ids: issueIds
-				},
-				success: function(response) {
-					if (response.success) {
-						$row.fadeOut(200, function() {
-							$(this).remove();
-							self.checkSitewideEmpty();
-						});
-						if (response.data && response.data.message) {
-							self.showNotice(response.data.message, 'success');
-						}
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || 'Action failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Mark site-wide issue as ignored (all occurrences).
-		 */
-		markIgnoredSitewide: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $row = $btn.closest('tr');
-			var issueIds = $row.data('issue-ids');
-
-			if (!issueIds || !issueIds.length) {
-				var singleId = $row.data('issue-id');
-				if (singleId) {
-					issueIds = [singleId];
-				} else {
-					alert('No issues to ignore.');
-					return;
-				}
-			}
-
-			$btn.prop('disabled', true);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_bulk_ignore',
-					nonce: wtsaAdmin.nonce,
-					issue_ids: issueIds
-				},
-				success: function(response) {
-					if (response.success) {
-						$row.fadeOut(200, function() {
-							$(this).remove();
-							self.checkSitewideEmpty();
-						});
-						if (response.data && response.data.message) {
-							self.showNotice(response.data.message, 'success');
-						}
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || 'Action failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Check if site-wide section is empty.
-		 */
-		checkSitewideEmpty: function() {
-			var $section = $('.tsa-section-sitewide');
-			if ($section.length && $section.find('tr').length === 0) {
-				$section.fadeOut(200, function() {
-					$(this).remove();
-				});
-			}
-		},
-
-		/**
-		 * Restore site-wide ignored issue.
-		 */
-		restoreSitewide: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $row = $btn.closest('tr');
-			var issueIds = $row.data('issue-ids');
-
-			if (!issueIds || !issueIds.length) {
-				var singleId = $row.data('issue-id');
-				if (singleId) {
-					issueIds = [singleId];
-				} else {
-					alert('No issues to restore.');
-					return;
-				}
-			}
-
-			$btn.prop('disabled', true);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_bulk_unignore',
-					nonce: wtsaAdmin.nonce,
-					issue_ids: issueIds
-				},
-				success: function(response) {
-					if (response.success) {
-						$row.fadeOut(200, function() {
-							$(this).remove();
-							self.checkSitewideEmpty();
-						});
-						if (response.data && response.data.message) {
-							self.showNotice(response.data.message, 'success');
-						}
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || 'Action failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Restore single ignored issue.
-		 */
-		restoreIssue: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $row = $btn.closest('tr');
-			var issueId = $btn.data('issue-id');
-
-			if (!issueId) {
-				alert('Invalid issue.');
-				return;
-			}
-
-			$btn.prop('disabled', true);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_mark_unignored',
-					nonce: wtsaAdmin.nonce,
-					issue_id: issueId
-				},
-				success: function(response) {
-					if (response.success) {
-						$row.fadeOut(200, function() {
-							$(this).remove();
-						});
-						if (response.data && response.data.message) {
-							self.showNotice(response.data.message, 'success');
-						}
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || 'Action failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Reopen site-wide fixed issue.
-		 */
-		reopenSitewide: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $row = $btn.closest('tr');
-			var issueIds = $row.data('issue-ids');
-
-			if (!issueIds || !issueIds.length) {
-				var singleId = $row.data('issue-id');
-				if (singleId) {
-					issueIds = [singleId];
-				} else {
-					alert('No issues to reopen.');
-					return;
-				}
-			}
-
-			$btn.prop('disabled', true);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_bulk_unfixed',
-					nonce: wtsaAdmin.nonce,
-					issue_ids: issueIds
-				},
-				success: function(response) {
-					if (response.success) {
-						$row.fadeOut(200, function() {
-							$(this).remove();
-							self.checkSitewideEmpty();
-						});
-						if (response.data && response.data.message) {
-							self.showNotice(response.data.message, 'success');
-						}
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || 'Action failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Reopen single fixed issue.
-		 */
-		reopenIssue: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var $row = $btn.closest('tr');
-			var issueId = $btn.data('issue-id');
-
-			if (!issueId) {
-				alert('Invalid issue.');
-				return;
-			}
-
-			$btn.prop('disabled', true);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_mark_unfixed',
-					nonce: wtsaAdmin.nonce,
-					issue_id: issueId
-				},
-				success: function(response) {
-					if (response.success) {
-						$row.fadeOut(200, function() {
-							$(this).remove();
-						});
-						if (response.data && response.data.message) {
-							self.showNotice(response.data.message, 'success');
-						}
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || 'Action failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Create quick backup.
-		 */
-		createQuickBackup: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var originalText = $btn.text();
-
-			$btn.prop('disabled', true).text('Creating backup...');
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_create_quick_backup',
-					nonce: wtsaAdmin.nonce
-				},
-				success: function(response) {
-					if (response.success) {
-						self.showNotice(response.data.message, 'success');
-						// Hide the warning after successful backup
-						$('#wtsa-backup-warning').slideUp(200);
-					} else {
-						$btn.prop('disabled', false).text(originalText);
-						alert(response.data.message || 'Backup failed.');
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false).text(originalText);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Dismiss backup warning.
-		 */
-		dismissBackupWarning: function(e) {
-			e.preventDefault();
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_dismiss_backup_warning',
-					nonce: wtsaAdmin.nonce
-				},
-				success: function() {
-					$('#wtsa-backup-warning').slideUp(200);
-				}
-			});
-		},
-
-		/**
-		 * Remove issue row and update URL group.
-		 */
-		removeIssueRow: function($row) {
-			var $group = $row.closest('.tsa-url-group');
-			var severity = $row.hasClass('tsa-issue-critical') ? 'critical' :
-			               $row.hasClass('tsa-issue-warning') ? 'warning' : 'notice';
-
-			$row.fadeOut(200, function() {
-				$(this).remove();
-
-				// Check if this was in a grouped view
-				if ($group.length) {
-					var $table = $group.find('.tsa-issues-table');
-					var remainingRows = $table.find('tr').length;
-
-					if (remainingRows === 0) {
-						// Remove the entire URL group
-						$group.fadeOut(200, function() {
-							$(this).remove();
-
-							// Check if there are any groups left
-							if ($('.tsa-url-group').length === 0) {
-								$('.tsa-issues-grouped').html(
-									'<div class="tsa-notice tsa-notice-success" style="margin: 20px;"><p>' +
-									(wtsaAdmin.strings.noIssues || 'No issues found.') +
-									'</p></div>'
-								);
-							}
-						});
-					} else {
-						// Update the count badge
-						var $badge = $group.find('.tsa-count-badge-' + severity);
-						if ($badge.length) {
-							var count = parseInt($badge.text(), 10) - 1;
-							if (count <= 0) {
-								$badge.remove();
-							} else {
-								$badge.text(count);
-							}
-						}
-					}
-				}
-			});
-		},
-
-		/**
-		 * Activate license.
-		 */
-		activateLicense: function(e) {
-			e.preventDefault();
-
-			var $btn = $('#wtsa-activate-license');
-			var $status = $('#wtsa-license-status');
-			var licenseKey = $('#wtsa-license-key').val();
-
-			if (!licenseKey) {
-				$status.css('color', '#dc3232').text('Please enter a license key.');
-				return;
-			}
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.activating);
-			$status.text('');
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_activate_license',
-					nonce: wtsaAdmin.nonce,
-					license_key: licenseKey
-				},
-				success: function(response) {
-					if (response.success) {
-						location.reload();
-					} else {
-						$btn.prop('disabled', false).text('Activate License');
-						$status.css('color', '#dc3232').text(response.data.message || wtsaAdmin.strings.error);
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false).text('Activate License');
-					$status.css('color', '#dc3232').text(wtsaAdmin.strings.error);
-				}
-			});
-		},
-
-		/**
-		 * Deactivate license.
-		 */
-		deactivateLicense: function(e) {
-			e.preventDefault();
-
-			if (!confirm(wtsaAdmin.strings.confirm)) {
-				return;
-			}
-
-			var $btn = $('#wtsa-deactivate-license');
-			var $status = $('#wtsa-license-status');
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.deactivating);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_deactivate_license',
-					nonce: wtsaAdmin.nonce
-				},
-				success: function(response) {
-					if (response.success) {
-						location.reload();
-					} else {
-						$btn.prop('disabled', false).text('Deactivate License');
-						$status.css('color', '#dc3232').text(response.data.message || wtsaAdmin.strings.error);
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false).text('Deactivate License');
-					$status.css('color', '#dc3232').text(wtsaAdmin.strings.error);
-				}
-			});
-		},
-
-		/**
-		 * Clear debug log.
-		 */
-		clearLog: function(e) {
-			e.preventDefault();
-
-			if (!confirm(wtsaAdmin.strings.confirm || 'Are you sure?')) {
-				return;
-			}
-
-			var $btn = $(e.currentTarget);
-			var originalText = $btn.text();
-
-			$btn.prop('disabled', true).text('...');
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_clear_log',
-					nonce: wtsaAdmin.nonce
-				},
-				success: function(response) {
-					if (response.success) {
-						// Reload page to show empty log
-						location.reload();
-					} else {
-						$btn.prop('disabled', false).text(originalText);
-						alert(response.data.message || wtsaAdmin.strings.error);
-					}
-				},
-				error: function() {
-					$btn.prop('disabled', false).text(originalText);
-					alert(wtsaAdmin.strings.error);
-				}
-			});
-		},
-
-		/**
-		 * Apply a single recommendation to a settings field.
-		 */
-		applyRecommendation: function(e) {
-			e.preventDefault();
-
-			var $btn = $(e.currentTarget);
-			var fieldName = $btn.data('field');
-			var value = $btn.data('value');
-
-			// Find the input field using filter to avoid selector escaping issues
-			var $input = $('input').filter(function() {
-				return $(this).attr('name') === fieldName;
-			});
-
-			if ($input.length) {
-				$input.val(value);
-				// Visual feedback
-				$btn.replaceWith('<span class="tsa-status-good">✓</span>');
-			}
-		},
-
-		/**
-		 * Apply all recommendations at once.
-		 */
-		applyAllRecommendations: function(e) {
-			e.preventDefault();
-
-			var $btn = $(e.currentTarget);
-			var batchSize = $btn.data('batch');
-			var timeout = $btn.data('timeout');
-
-			// Apply batch size using filter
-			$('input').filter(function() {
-				return $(this).attr('name') === 'settings[batch_size]';
-			}).val(batchSize);
-
-			// Apply timeout
-			$('input').filter(function() {
-				return $(this).attr('name') === 'settings[request_timeout]';
-			}).val(timeout);
-
-			// Update all individual Apply buttons
-			$('.tsa-apply-recommendation').each(function() {
-				$(this).replaceWith('<span class="tsa-status-good">✓</span>');
-			});
-
-			// Update the "Apply All" button
-			$btn.replaceWith('<span class="tsa-status-good">✓ Applied</span>');
-		},
-
-		// =========================================================================
-		// FULL BACKUP SYSTEM
-		// =========================================================================
-
-		/**
-		 * Create full backup.
-		 */
-		createBackup: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var backupType = $('input[name="backup_type"]:checked').val();
-
-			if (!backupType) {
-				alert('Please select a backup type.');
-				return;
-			}
-
-			var $btn = $('#wtsa-start-backup');
-			var $progress = $('#wtsa-backup-progress');
-
-			$btn.prop('disabled', true);
-			$progress.show();
-			this.updateBackupProgress(0, wtsaAdmin.strings.backupStarting || 'Starting backup...');
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_create_backup',
-					nonce: wtsaAdmin.nonce,
-					backup_type: backupType
-				},
-				success: function(response) {
-					if (response.success) {
-						self.backupId = response.data.backup_id;
-						self.processBackupChunk();
-					} else {
-						self.backupError(response.data.message || 'Backup failed.');
-					}
-				},
-				error: function() {
-					self.backupError(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Process backup chunk.
-		 */
-		processBackupChunk: function() {
-			var self = this;
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_process_backup_chunk',
-					nonce: wtsaAdmin.nonce,
-					backup_id: this.backupId
-				},
-				success: function(response) {
-					if (response.success) {
-						var data = response.data;
-						var percent = Math.round((data.chunks_completed / data.chunks_total) * 100);
-
-						self.updateBackupProgress(percent, wtsaAdmin.strings.backupProcessing || 'Processing backup...');
-
-						if (data.completed) {
-							self.backupComplete(data.large_files || 0);
-						} else {
-							// Process next chunk
-							setTimeout(function() {
-								self.processBackupChunk();
-							}, 100);
-						}
-					} else {
-						self.backupError(response.data.message || 'Backup failed.');
-					}
-				},
-				error: function() {
-					self.backupError(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Update backup progress UI.
-		 */
-		updateBackupProgress: function(percent, status) {
-			$('#wtsa-backup-progress .tsa-progress-bar-fill').css('width', percent + '%');
-			$('#wtsa-backup-progress .tsa-progress-percentage').text(percent + '%');
-			$('#wtsa-backup-progress .tsa-progress-status').text(status);
-		},
-
-		/**
-		 * Handle backup completion.
+		 * Open a dialog element.
 		 *
-		 * @param {number} largeFilesCount Number of large files that were stored without compression.
+		 * @param {jQuery} $dialog .tsa-modal element.
 		 */
-		backupComplete: function(largeFilesCount) {
-			this.updateBackupProgress(100, wtsaAdmin.strings.backupComplete || 'Backup completed!');
+		open: function ($dialog) {
+			$dialog.data('wtsaReturn', document.activeElement);
+			$dialog.prop('hidden', false).addClass('is-open');
+			$('body').addClass('tsa-modal-open');
+			this.stack.push($dialog);
 
-			// Show success message
-			this.showNotice(wtsaAdmin.strings.backupComplete || 'Backup completed!', 'success');
-
-			// Reload page to show new backup
-			setTimeout(function() {
-				location.reload();
-			}, 1500);
+			var $focus = $dialog.find('[autofocus], input:not([type=hidden]), select, textarea, button').filter(':visible').first();
+			($focus.length ? $focus : $dialog.find('.tsa-modal__box')).trigger('focus');
 		},
 
 		/**
-		 * Handle backup error.
+		 * Close a dialog element.
+		 *
+		 * @param {jQuery} $dialog Dialog.
 		 */
-		backupError: function(message) {
-			$('#wtsa-start-backup').prop('disabled', false);
-			$('#wtsa-backup-progress').hide();
-			alert(message);
-		},
+		close: function ($dialog) {
+			$dialog.prop('hidden', true).removeClass('is-open');
+			this.stack = $.grep(this.stack, function ($d) { return $d[0] !== $dialog[0]; });
 
-		/**
-		 * Start restore.
-		 */
-		startRestore: function(e) {
-			e.preventDefault();
-
-			var self = this;
-			var $btn = $(e.currentTarget);
-			var backupId = $btn.data('id');
-
-			if (!confirm(wtsaAdmin.strings.confirmRestore || 'Are you sure you want to restore this backup? This will overwrite current data.')) {
-				return;
+			if (!this.stack.length) {
+				$('body').removeClass('tsa-modal-open');
 			}
 
-			$btn.prop('disabled', true);
-			$('#wtsa-restore-modal').show();
-			this.updateRestoreProgress(0, wtsaAdmin.strings.restoreStarting || 'Starting restore...');
+			var back = $dialog.data('wtsaReturn');
 
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_start_restore',
-					nonce: wtsaAdmin.nonce,
-					backup_id: backupId
-				},
-				success: function(response) {
-					if (response.success) {
-						self.restoreId = backupId;
-						self.processRestoreChunk();
-					} else {
-						self.restoreError(response.data.message || 'Restore failed.');
-					}
-				},
-				error: function() {
-					self.restoreError(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Process restore chunk.
-		 */
-		processRestoreChunk: function() {
-			var self = this;
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_process_restore_chunk',
-					nonce: wtsaAdmin.nonce,
-					backup_id: this.restoreId
-				},
-				success: function(response) {
-					if (response.success) {
-						var data = response.data;
-						var percent = Math.round((data.chunks_completed / data.chunks_total) * 100);
-
-						self.updateRestoreProgress(percent, wtsaAdmin.strings.restoreProcessing || 'Restoring...');
-
-						if (data.completed) {
-							self.restoreComplete();
-						} else {
-							// Process next chunk
-							setTimeout(function() {
-								self.processRestoreChunk();
-							}, 100);
-						}
-					} else {
-						self.restoreError(response.data.message || 'Restore failed.');
-					}
-				},
-				error: function() {
-					self.restoreError(wtsaAdmin.strings.error || 'An error occurred.');
-				}
-			});
-		},
-
-		/**
-		 * Update restore progress UI.
-		 */
-		updateRestoreProgress: function(percent, status) {
-			$('#wtsa-restore-modal .tsa-progress-bar-fill').css('width', percent + '%');
-			$('#wtsa-restore-modal .tsa-progress-percentage').text(percent + '%');
-			$('#wtsa-restore-modal .tsa-progress-status').text(status);
-		},
-
-		/**
-		 * Handle restore completion.
-		 */
-		restoreComplete: function() {
-			this.updateRestoreProgress(100, wtsaAdmin.strings.restoreComplete || 'Restore completed!');
-			this.showNotice(wtsaAdmin.strings.restoreComplete || 'Restore completed!', 'success');
-
-			// Reload page after restore
-			setTimeout(function() {
-				location.reload();
-			}, 1500);
-		},
-
-		/**
-		 * Handle restore error.
-		 */
-		restoreError: function(message) {
-			$('#wtsa-restore-modal').hide();
-			$('.tsa-restore-backup').prop('disabled', false);
-			alert(message);
-		},
-
-		/**
-		 * Delete backup.
-		 */
-		deleteBackup: function(e) {
-			e.preventDefault();
-
-			var $btn = $(e.currentTarget);
-			var backupId = $btn.data('id');
-			var $row = $btn.closest('tr');
-
-			if (!confirm(wtsaAdmin.strings.confirmDelete || 'Are you sure you want to delete this backup?')) {
-				return;
+			if (back && typeof back.focus === 'function') {
+				back.focus();
 			}
+		},
 
-			$btn.prop('disabled', true);
+		/**
+		 * The top dialog.
+		 *
+		 * @return {jQuery|null}
+		 */
+		top: function () {
+			return this.stack.length ? this.stack[this.stack.length - 1] : null;
+		}
+	};
 
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_delete_backup',
-					nonce: wtsaAdmin.nonce,
-					backup_id: backupId
-				},
-				success: function(response) {
-					if (response.success) {
-						$row.fadeOut(200, function() {
-							$(this).remove();
+	$(document).on('keydown', function (e) {
+		var $dialog = Dialog.top();
 
-							// Check if table is empty
-							if ($('#wtsa-backups-table tbody tr').length === 0) {
-								location.reload();
-							}
-						});
-					} else {
-						$btn.prop('disabled', false);
-						alert(response.data.message || 'Delete failed.');
+		if (!$dialog) {
+			return;
+		}
+
+		if (e.key === 'Escape' && !$dialog.data('locked')) {
+			e.preventDefault();
+			$dialog.find('.tsa-js-modal-cancel, .tsa-js-modal-close').first().trigger('click');
+			return;
+		}
+
+		if (e.key !== 'Tab') {
+			return;
+		}
+
+		var $focusable = $dialog.find('a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])').filter(':visible');
+
+		if (!$focusable.length) {
+			e.preventDefault();
+			return;
+		}
+
+		var first = $focusable[0];
+		var last = $focusable[$focusable.length - 1];
+
+		if (e.shiftKey && document.activeElement === first) {
+			e.preventDefault();
+			last.focus();
+		} else if (!e.shiftKey && document.activeElement === last) {
+			e.preventDefault();
+			first.focus();
+		}
+	});
+
+	$(document).on('click', '.tsa-js-modal-close', function (e) {
+		e.preventDefault();
+		var $dialog = $(this).closest('.tsa-modal');
+
+		if (!$dialog.data('locked')) {
+			Dialog.close($dialog);
+		}
+	});
+
+	/**
+	 * Ask the user to confirm something.
+	 *
+	 * @param {Object} opts { message, items[], confirmLabel, danger }.
+	 * @return {jQuery.Promise} Resolved on confirm, rejected on cancel.
+	 */
+	function confirmDialog(opts) {
+		var deferred = $.Deferred();
+		var id = 'wtsa-confirm-' + Date.now();
+		var list = '';
+
+		if (opts.items && opts.items.length) {
+			list = '<ul class="tsa-modal__list">' + $.map(opts.items, function (item) {
+				return '<li>' + esc(item) + '</li>';
+			}).join('') + '</ul>';
+		}
+
+		var $dialog = $(
+			'<div class="tsa-modal" role="dialog" aria-modal="true" aria-labelledby="' + id + '-title" aria-describedby="' + id + '-text" hidden>' +
+				'<div class="tsa-modal__box" tabindex="-1">' +
+					'<h2 id="' + id + '-title" class="tsa-modal__title">' + esc(opts.title || S.areYouSure) + '</h2>' +
+					'<p id="' + id + '-text">' + esc(opts.message || '') + '</p>' + list +
+					'<p class="tsa-modal__actions">' +
+						'<button type="button" class="button tsa-js-modal-cancel">' + esc(S.cancel) + '</button> ' +
+						'<button type="button" class="button ' + (opts.danger ? 'button-primary tsa-button-danger' : 'button-primary') + ' tsa-js-modal-ok">' + esc(opts.confirmLabel || S.confirm) + '</button>' +
+					'</p>' +
+				'</div>' +
+			'</div>'
+		).appendTo('body');
+
+		$dialog.on('click', '.tsa-js-modal-ok', function () {
+			Dialog.close($dialog);
+			$dialog.remove();
+			deferred.resolve();
+		});
+
+		$dialog.on('click', '.tsa-js-modal-cancel', function () {
+			Dialog.close($dialog);
+			$dialog.remove();
+			deferred.reject();
+		});
+
+		$dialog.on('click', function (e) {
+			if (e.target === $dialog[0]) {
+				$dialog.find('.tsa-js-modal-cancel').trigger('click');
+			}
+		});
+
+		Dialog.open($dialog);
+		$dialog.find('.tsa-js-modal-ok').trigger('focus');
+
+		return deferred.promise();
+	}
+
+	// =====================================================================
+	// Core
+	// =====================================================================
+
+	var TSA = {
+		features: [],
+
+		/**
+		 * Register a feature initialiser.
+		 *
+		 * @param {Function} init Initialiser.
+		 */
+		feature: function (init) {
+			this.features.push(init);
+		},
+
+		/**
+		 * Run every feature; one failing feature never stops the others.
+		 */
+		init: function () {
+			$.each(this.features, function (i, init) {
+				try {
+					init();
+				} catch (err) {
+					if (window.console && window.console.error) {
+						window.console.error('Technical Site Auditor:', err);
 					}
-				},
-				error: function() {
-					$btn.prop('disabled', false);
-					alert(wtsaAdmin.strings.error || 'An error occurred.');
 				}
 			});
 		}
 	};
 
-	$(document).ready(function() {
+	// Disclosure buttons (aria-expanded + aria-controls).
+	TSA.feature(function () {
+		$(document).on('click', '.tsa-disclosure', function (e) {
+			if ($(e.target).closest('a').length) {
+				return;
+			}
+
+			var $btn = $(this);
+			var $target = $('#' + $btn.attr('aria-controls'));
+			var open = $btn.attr('aria-expanded') !== 'true';
+
+			$btn.attr('aria-expanded', open ? 'true' : 'false');
+			$target.prop('hidden', !open);
+			$btn.closest('.tsa-group, .tsa-section, .tsa-ref-group').toggleClass('is-open', open);
+		});
+
+		$('.tsa-progress__fill[data-progress]').each(function () {
+			$(this).css('width', (parseInt($(this).attr('data-progress'), 10) || 0) + '%');
+		});
+	});
+
+	// =====================================================================
+	// Scan: start, sequential polling, cancel, done / failed states
+	// =====================================================================
+
+	var Scan = {
+		scanId: 0,
+		polling: false,
+		errors: 0,
+		lastScanned: 0,
+		timer: null,
+		slowTimer: null,
+		inFlight: false,
+		rateLimited: false,
+
+		$panel: function () {
+			return $('#wtsa-scan-panel');
+		},
+
+		/**
+		 * Show one of the panel states.
+		 *
+		 * @param {string} state running|done|stopped|idle.
+		 */
+		show: function (state) {
+			var $panel = this.$panel();
+
+			$panel.attr('data-state', state);
+			$panel.find('.tsa-scan-state').prop('hidden', true);
+
+			if (state !== 'idle') {
+				$panel.find('.tsa-scan-state--' + state).prop('hidden', false);
+			}
+
+			$('.tsa-js-start-scan').prop('disabled', state === 'running');
+		},
+
+		start: function () {
+			var self = this;
+
+			$('.tsa-js-start-scan').prop('disabled', true);
+			this.show('running');
+			this.$panel().find('.tsa-js-progress-detail').text(S.scanning);
+			setProgress(this.$panel().find('.tsa-progress'), 0);
+			speak(S.scanning);
+
+			post('wtsa_start_scan').done(function (response) {
+				if (!response || !response.success) {
+					self.stopped('failed', messageOf(response, S.scanFailed));
+					return;
+				}
+
+				self.scanId = parseInt(response.data.scan_id, 10) || 0;
+
+				var queued = parseInt(response.data.total_urls, 10);
+
+				if (queued > 0) {
+					self.$panel().find('.tsa-js-progress-detail').text(sprintf(S.queued, queued));
+				}
+
+				self.poll();
+			}).fail(function () {
+				self.stopped('failed', S.requestFailed);
+			});
+		},
+
+		poll: function () {
+			this.errors = 0;
+			this.lastScanned = 0;
+			this.polling = true;
+			this.next();
+		},
+
+		/**
+		 * Queue the next progress request.
+		 *
+		 * The server does the work inside each request, so the browser only
+		 * has to ask again as soon as one answer is in. In a hidden tab
+		 * Chrome throttles chained timers to about one per minute, which
+		 * turned a 90-second scan into 12 minutes: there the next request is
+		 * sent straight from the response, without a timer.
+		 *
+		 * @param {number}  delay   Milliseconds to wait.
+		 * @param {boolean} backoff Whether this is a deliberate wait (server busy, errors):
+		 *                          then the timer is kept even in a hidden tab.
+		 */
+		schedule: function (delay, backoff) {
+			var self = this;
+
+			window.clearTimeout(this.timer);
+			this.timer = null;
+
+			if (!this.polling) {
+				return;
+			}
+
+			if (!backoff && document.hidden) {
+				this.next();
+				return;
+			}
+
+			this.timer = window.setTimeout(function () {
+				self.timer = null;
+				self.next();
+			}, delay);
+		},
+
+		/**
+		 * Back in view: send a queued request now instead of waiting for a
+		 * timer the browser may have throttled while the tab was hidden.
+		 */
+		resume: function () {
+			if (!this.polling || this.inFlight || !this.timer || document.hidden || this.rateLimited) {
+				return;
+			}
+
+			window.clearTimeout(this.timer);
+			this.timer = null;
+			this.next();
+		},
+
+		next: function () {
+			var self = this;
+
+			if (!this.polling || !this.scanId || this.inFlight) {
+				return;
+			}
+
+			this.inFlight = true;
+			this.rateLimited = false;
+
+			// The first batch runs every site-wide check before it counts
+			// a page: explain the wait instead of a frozen 0%.
+			if (this.lastScanned === 0) {
+				this.slowTimer = window.setTimeout(function () {
+					if (self.polling && self.lastScanned === 0) {
+						self.$panel().find('.tsa-js-progress-detail').text(S.siteWideChecks);
+					}
+				}, 4000);
+			}
+
+			post('wtsa_get_progress', { scan_id: this.scanId }, { timeout: 180000 }).done(function (response) {
+				self.inFlight = false;
+				window.clearTimeout(self.slowTimer);
+
+				if (!response || !response.success) {
+					self.stopped('failed', messageOf(response, S.scanFailed));
+					return;
+				}
+
+				var data = response.data || {};
+				var scanned = parseInt(data.scanned_urls, 10) || 0;
+
+				if (scanned > self.lastScanned) {
+					if (self.errors > 0) {
+						self.$panel().find('.tsa-js-progress-detail').text(S.recovered);
+					}
+
+					self.errors = 0;
+					self.lastScanned = scanned;
+				}
+
+				self.update(data);
+
+				if (data.status === 'completed') {
+					self.done(data);
+					return;
+				}
+
+				if (data.status === 'failed' || data.status === 'cancelled') {
+					self.stopped(data.status, data.message || '');
+					return;
+				}
+
+				if (data.rate_limited) {
+					self.$panel().find('.tsa-js-progress-detail').text(S.serverBusy);
+				}
+
+				self.rateLimited = !!data.rate_limited;
+
+				if (data.rate_limited) {
+					self.schedule(10000, true);
+				} else {
+					self.schedule(500, false);
+				}
+			}).fail(function (xhr) {
+				self.inFlight = false;
+				window.clearTimeout(self.slowTimer);
+				self.errors++;
+
+				if (self.errors >= 5) {
+					self.polling = false;
+					var message = (xhr && xhr.status === 403) ? S.sessionExpired : S.scanPollFailed;
+					self.$panel().find('.tsa-js-progress-detail').text(message);
+					notice(message, 'error');
+					return;
+				}
+
+				self.$panel().find('.tsa-js-progress-detail').text(self.errors >= 2 ? S.processingSlowPage : S.waitingForServer);
+
+				self.schedule(Math.min(2000 + self.errors * 500, 5000), true);
+			});
+		},
+
+		update: function (data) {
+			var $panel = this.$panel();
+			var percent = parseInt(data.progress, 10) || 0;
+			var detail = sprintf(S.progressDetail, data.scanned_urls || 0, data.total_urls || 0);
+
+			if (data.phase === 'site_wide') {
+				detail = S.siteWideChecks;
+			} else if (parseInt(data.failed_count, 10) > 0) {
+				detail += ' - ' + sprintf(S.progressFailed, data.failed_count);
+			}
+
+			setProgress($panel.find('.tsa-progress'), percent);
+			$panel.find('.tsa-js-progress-percent').text(percent + '%');
+			$panel.find('.tsa-js-progress-detail').text(detail);
+
+			var $url = $panel.find('.tsa-js-progress-url');
+
+			if (data.problem_url && data.status === 'running') {
+				$url.prop('hidden', false).text(S.lastStarted + ' ' + data.problem_url);
+			} else {
+				$url.prop('hidden', true).text('');
+			}
+		},
+
+		done: function (data) {
+			this.polling = false;
+
+			var summary = sprintf(S.scanSummary, data.pages_scanned || data.scanned_urls || 0, data.issues_found || 0);
+
+			if (parseInt(data.failed_count, 10) > 0) {
+				summary += ' ' + sprintf(S.scanSummaryFailed, data.failed_count);
+			}
+
+			this.$panel().find('.tsa-js-scan-summary').text(S.scanComplete + ' ' + summary);
+			this.show('done');
+			speak(S.scanComplete + ' ' + summary);
+			this.$panel().find('.tsa-scan-state--done a').first().trigger('focus');
+		},
+
+		stopped: function (status, message) {
+			this.polling = false;
+			window.clearTimeout(this.timer);
+			window.clearTimeout(this.slowTimer);
+
+			var $panel = this.$panel();
+
+			$panel.find('.tsa-js-stopped-title').text(status === 'cancelled' ? S.scanCancelled : S.scanFailed);
+			$panel.find('.tsa-js-stopped-message').text(message || '');
+			this.show('stopped');
+			speak((status === 'cancelled' ? S.scanCancelled : S.scanFailed) + ' ' + (message || ''), 'assertive');
+		},
+
+		cancel: function () {
+			var self = this;
+
+			confirmDialog({ message: S.cancelScanConfirm, confirmLabel: S.cancelScan, danger: true }).done(function () {
+				post('wtsa_cancel_scan', { scan_id: self.scanId }).done(function (response) {
+					if (response && response.success) {
+						self.stopped('cancelled', messageOf(response, ''));
+					} else {
+						notice(messageOf(response, S.cancelFailed), 'error');
+					}
+				}).fail(function () {
+					notice(S.cancelFailed, 'error');
+				});
+			});
+		}
+	};
+
+	TSA.feature(function () {
+		$(document).on('click', '.tsa-js-start-scan', function (e) {
+			e.preventDefault();
+
+			if (!$('#wtsa-scan-panel').length) {
+				window.location.href = cfg.urls.issues;
+				return;
+			}
+
+			Scan.start();
+		});
+
+		$(document).on('click', '.tsa-js-cancel-scan', function (e) {
+			e.preventDefault();
+			Scan.cancel();
+		});
+
+		document.addEventListener('visibilitychange', function () {
+			if (!document.hidden) {
+				Scan.resume();
+			}
+		});
+
+		// A scan that was running when the page loaded is picked up again.
+		var $panel = $('#wtsa-scan-panel');
+
+		if ($panel.length && $panel.attr('data-state') === 'running') {
+			Scan.scanId = parseInt($panel.attr('data-scan-id'), 10) || 0;
+			Scan.show('running');
+
+			if (Scan.scanId) {
+				Scan.poll();
+			}
+		}
+	});
+
+	// =====================================================================
+	// Issues: state changes, ignore everywhere, re-check, fix
+	// =====================================================================
+
+	var Issues = {
+		/**
+		 * The row / group an action button belongs to.
+		 *
+		 * @param {jQuery} $btn Button.
+		 * @return {jQuery}
+		 */
+		scope: function ($btn) {
+			return $btn.closest('.tsa-issue, .tsa-type-group, li[data-issue-type]');
+		},
+
+		ids: function ($scope) {
+			var ids = $scope.attr('data-issue-ids');
+
+			try {
+				ids = JSON.parse(ids || '[]');
+			} catch (err) {
+				ids = [];
+			}
+
+			return $.isArray(ids) ? ids : [];
+		},
+
+		/**
+		 * Adjust a status tab count.
+		 *
+		 * @param {string} status Tab.
+		 * @param {number} delta  Change.
+		 */
+		bumpTab: function (status, delta) {
+			var $count = $('.tsa-status-tab[data-status="' + status + '"] .tsa-tab-count');
+
+			if ($count.length) {
+				$count.text(Math.max(0, (parseInt($count.text().replace(/\D/g, ''), 10) || 0) + delta));
+			}
+		},
+
+		bumpSeverity: function (severity, delta) {
+			var $count = $('.tsa-js-count-' + severity);
+
+			if ($count.length) {
+				$count.text(Math.max(0, (parseInt($count.text().replace(/\D/g, ''), 10) || 0) + delta));
+			}
+		},
+
+		/**
+		 * Take a row/group out of the current list.
+		 *
+		 * @param {jQuery} $scope  Row or group.
+		 * @param {string} target  Tab the issues move to ('' = none).
+		 * @param {string} message Status text left for screen readers.
+		 */
+		remove: function ($scope, target, message) {
+			var count = this.ids($scope).length || 1;
+			var current = $('.tsa-page-issues').attr('data-status') || 'open';
+			var severity = $scope.attr('data-severity');
+
+			this.bumpTab(current, -count);
+
+			if (target) {
+				this.bumpTab(target, count);
+			}
+
+			if (severity) {
+				this.bumpSeverity(severity, -count);
+			}
+
+			if (message) {
+				speak(message);
+			}
+
+			var $group = $scope.closest('.tsa-group:not(.tsa-type-group)');
+			var $section = $scope.closest('.tsa-section');
+
+			$scope.addClass('is-leaving');
+
+			window.setTimeout(function () {
+				$scope.remove();
+
+				if ($group.length && !$group.find('.tsa-issue').length) {
+					$group.remove();
+				}
+
+				if ($section.length && !$section.find('.tsa-issue, .tsa-type-group').length) {
+					$section.remove();
+				}
+
+				if (!$('.tsa-issue, .tsa-type-group').length && !$('.tsa-js-list-empty').length) {
+					$('<div class="tsa-card tsa-empty tsa-js-list-empty"><p>' + esc(S.noIssuesLeft) + '</p></div>').insertAfter('.tsa-filters');
+				}
+			}, 250);
+		},
+
+		state: function ($btn) {
+			var self = this;
+			var $scope = this.scope($btn);
+			var ids = this.ids($scope);
+			var change = $btn.attr('data-change');
+			var map = {
+				resolve: { action: 'wtsa_bulk_fix', target: 'resolved', confirm: S.markResolvedConfirm },
+				ignore: { action: 'wtsa_bulk_ignore', target: 'ignored', confirm: S.ignoreConfirm },
+				restore: { action: 'wtsa_bulk_unignore', target: 'open', confirm: S.restoreConfirm },
+				reopen: { action: 'wtsa_bulk_unfixed', target: 'open', confirm: S.reopenConfirm }
+			};
+
+			if (!ids.length || !map[change]) {
+				return;
+			}
+
+			var run = function () {
+				$btn.prop('disabled', true);
+
+				post(map[change].action, { issue_ids: ids }).done(function (response) {
+					if (response && response.success) {
+						self.remove($scope, map[change].target, messageOf(response, ''));
+						notice(messageOf(response, ''), 'success');
+					} else {
+						$btn.prop('disabled', false);
+						rowStatus($scope, messageOf(response, S.error), 'error');
+					}
+				}).fail(function () {
+					$btn.prop('disabled', false);
+					rowStatus($scope, S.requestFailed, 'error');
+				});
+			};
+
+			// A single issue is a one-click action; several get a question.
+			if (ids.length > 1) {
+				confirmDialog({ message: sprintf(map[change].confirm, ids.length), confirmLabel: $btn.text() }).done(run);
+			} else {
+				run();
+			}
+		},
+
+		ignoreCheck: function ($btn) {
+			var self = this;
+			var $scope = this.scope($btn);
+			var type = $scope.attr('data-issue-type');
+
+			confirmDialog({ message: sprintf(S.ignoreCheckConfirm, $scope.attr('data-title') || type), confirmLabel: $btn.text() }).done(function () {
+				post('wtsa_ignore_check', { issue_type: type }).done(function (response) {
+					if (!response || !response.success) {
+						rowStatus($scope, messageOf(response, S.error), 'error');
+						return;
+					}
+
+					// Every visible row of this check leaves the list.
+					$('.tsa-issue, .tsa-type-group').filter(function () {
+						return $(this).attr('data-issue-type') === type;
+					}).each(function () {
+						self.remove($(this), 'ignored', '');
+					});
+
+					notice(messageOf(response, ''), 'success');
+				}).fail(function () {
+					rowStatus($scope, S.requestFailed, 'error');
+				});
+			});
+		},
+
+		unignoreCheck: function ($btn) {
+			var self = this;
+			var $scope = this.scope($btn);
+			var type = $scope.attr('data-issue-type');
+
+			$btn.prop('disabled', true);
+
+			post('wtsa_unignore_check', { issue_type: type }).done(function (response) {
+				if (!response || !response.success) {
+					$btn.prop('disabled', false);
+					notice(messageOf(response, S.error), 'error');
+					return;
+				}
+
+				if ($scope.is('li')) {
+					$scope.remove();
+				}
+
+				$('.tsa-issue, .tsa-type-group').filter(function () {
+					return $(this).attr('data-issue-type') === type;
+				}).each(function () {
+					self.remove($(this), 'open', '');
+				});
+
+				notice(messageOf(response, ''), 'success', { link: reloadLink() });
+			}).fail(function () {
+				$btn.prop('disabled', false);
+				notice(S.requestFailed, 'error');
+			});
+		},
+
+		recheck: function ($btn) {
+			var self = this;
+			var $scope = this.scope($btn);
+			var mode = $scope.attr('data-recheck');
+			var label = $btn.text();
+
+			$btn.prop('disabled', true).text(S.rechecking);
+			rowStatus($scope, S.rechecking, 'info');
+
+			post('wtsa_recheck_url', {
+				scan_id: $('#wtsa-scan-id').val(),
+				url: $scope.attr('data-url'),
+				mode: mode,
+				issue_type: $scope.attr('data-issue-type'),
+				issue_ids: this.ids($scope)
+			}, { timeout: 180000 }).done(function (response) {
+				$btn.prop('disabled', false).text(label);
+
+				if (!response || !response.success) {
+					rowStatus($scope, messageOf(response, S.error), 'error');
+					return;
+				}
+
+				var resolved = response.data.resolved || [];
+				var current = $('.tsa-page-issues').attr('data-status') || 'open';
+
+				// Every row on screen whose issues are all resolved now.
+				$('.tsa-issue').each(function () {
+					var $row = $(this);
+					var ids = self.ids($row);
+					var all = ids.length > 0;
+
+					$.each(ids, function (i, id) {
+						if ($.inArray(parseInt(id, 10), resolved) === -1) {
+							all = false;
+						}
+					});
+
+					if (!all) {
+						return;
+					}
+
+					rowStatus($row, S.recheckResolved, 'success');
+
+					if (current === 'open' || current === 'fix_active') {
+						window.setTimeout(function () {
+							self.remove($row, 'resolved', '');
+						}, 1500);
+					}
+				});
+
+				if ($.inArray(parseInt(self.ids($scope)[0], 10), resolved) === -1) {
+					rowStatus($scope, S.recheckStill, 'info');
+				}
+
+				notice(messageOf(response, ''), 'success', response.data.added > 0 ? { link: reloadLink(), reason: sprintf(S.recheckAdded, response.data.added) } : {});
+			}).fail(function () {
+				$btn.prop('disabled', false).text(label);
+				rowStatus($scope, S.requestFailed, 'error');
+			});
+		},
+
+		fix: function ($btn) {
+			var $scope = this.scope($btn);
+			var type = $btn.attr('data-issue-type');
+
+			// A fix that is a judgement call (staging site, business decision,
+			// every URL changing) asks its own question; the server refuses
+			// it without confirmed=1.
+			var ask = $btn.attr('data-confirm') || '';
+			var question = ask ?
+				{ title: $btn.attr('data-fix-label') || S.fix, message: ask, confirmLabel: S.fix } :
+				{ message: sprintf(S.applyFixConfirm, $scope.attr('data-title') || type), confirmLabel: S.fix };
+
+			confirmDialog(question).done(function () {
+				var label = $btn.text();
+				var data = { issue_type: type };
+
+				if (ask) {
+					data.confirmed = 1;
+				}
+
+				$btn.prop('disabled', true).text(S.fixing);
+
+				post('wtsa_apply_fix_for_issue', data).done(function (response) {
+					if (!response || !response.success) {
+						$btn.prop('disabled', false).text(label);
+						rowStatus($scope, messageOf(response, S.error), 'error');
+						fixNotice(response, false);
+						return;
+					}
+
+					// The fix is applied; the issue stays until a re-check or the
+					// next scan shows it is gone.
+					$('.tsa-js-fix-issue').filter(function () {
+						return $(this).attr('data-issue-type') === type;
+					}).each(function () {
+						var $row = $(this).closest('.tsa-issue, .tsa-type-group');
+						$(this).replaceWith('<span class="tsa-status tsa-status--active">' + esc(S.fixApplied) + '</span>');
+						rowStatus($row, S.fixAppliedRecheck, 'success');
+					});
+
+					fixNotice(response, true);
+				}).fail(function () {
+					$btn.prop('disabled', false).text(label);
+					rowStatus($scope, S.requestFailed, 'error');
+				});
+			});
+		}
+	};
+
+	TSA.feature(function () {
+		if (!$('.tsa-page-issues').length) {
+			return;
+		}
+
+		$(document).on('click', '.tsa-js-state', function (e) {
+			e.preventDefault();
+			Issues.state($(this));
+		});
+
+		$(document).on('click', '.tsa-js-ignore-check', function (e) {
+			e.preventDefault();
+			Issues.ignoreCheck($(this));
+		});
+
+		$(document).on('click', '.tsa-js-unignore-check', function (e) {
+			e.preventDefault();
+			Issues.unignoreCheck($(this));
+		});
+
+		$(document).on('click', '.tsa-js-recheck', function (e) {
+			e.preventDefault();
+			Issues.recheck($(this));
+		});
+
+		$(document).on('click', '.tsa-js-fix-issue', function (e) {
+			e.preventDefault();
+			Issues.fix($(this));
+		});
+
+		// Switching the view applies it straight away, keeping the filters
+		// that are applied now (the check chip has no form field).
+		$('.tsa-view-toggle input[name="view"]').on('change', function () {
+			var href = $(this).attr('data-href');
+
+			if (href) {
+				window.location.assign(href);
+				return;
+			}
+
+			$(this).closest('form').trigger('submit');
+		});
+	});
+
+	// =====================================================================
+	// Fixes: apply, undo (Applied & history only), search
+	// =====================================================================
+
+	var Fixes = {
+		apply: function ($btn) {
+			var endpoint = $btn.attr('data-endpoint') || 'wtsa_apply_fix';
+			var slug = $btn.attr('data-slug');
+			var name = $btn.attr('data-name') || slug;
+			var oneTime = $btn.attr('data-one-time') === '1';
+			var $card = $btn.closest('.tsa-fix-card');
+
+			var ask = $btn.attr('data-confirm') || '';
+			// A one-time run only "deletes data" when it is a clean_* cleanup;
+			// rewrites and conversions change data, and a run that cannot be
+			// undone must not promise a restore.
+			var runText = $btn.attr('data-run-undo') === '0' ? S.applyNoUndoRunConfirm :
+				($btn.attr('data-deletes') === '0' ? S.applyChangeRunConfirm : S.applyRunConfirm);
+			var question = ask ?
+				{ title: name, message: ask, confirmLabel: $btn.text() } :
+				{ message: sprintf(oneTime ? runText : S.applyFixConfirm, name), confirmLabel: $btn.text() };
+
+			confirmDialog(question).done(function () {
+				var label = $btn.text();
+				var data = endpoint === 'wtsa_apply_fix' ? { fix_action: slug } : { slug: slug };
+
+				if (ask) {
+					data.confirmed = 1;
+				}
+
+				$btn.prop('disabled', true).text(S.fixing);
+
+				post(endpoint, data).done(function (response) {
+					if (!response || !response.success) {
+						$btn.prop('disabled', false).text(label);
+						rowStatus($card, messageOf(response, S.error), 'error');
+						fixNotice(response, false);
+						return;
+					}
+
+					if (oneTime) {
+						$btn.prop('disabled', false).text(label);
+						rowStatus($card, messageOf(response, S.applied), 'success');
+					} else {
+						$card.addClass('is-active');
+						$btn.replaceWith(
+							'<span class="tsa-status tsa-status--active">' + esc(S.applied) + '</span> ' +
+							'<a class="button-link" href="' + esc(cfg.urls.applied) + '">' + esc(S.activeManage) + '</a>'
+						);
+					}
+
+					fixNotice(response, true);
+				}).fail(function () {
+					$btn.prop('disabled', false).text(label);
+					rowStatus($card, S.requestFailed, 'error');
+				});
+			});
+		},
+
+		/**
+		 * Undo one row (no question asked - the caller confirmed).
+		 *
+		 * @param {jQuery} $btn Undo button.
+		 * @return {jQuery.Promise} Resolves true on success, false otherwise.
+		 */
+		undoRow: function ($btn) {
+			var deferred = $.Deferred();
+			var $row = $btn.closest('tr');
+			var backupId = $btn.attr('data-backup-id');
+			var request = backupId
+				? post('wtsa_revert_fix', { backup_id: backupId })
+				: post($btn.attr('data-endpoint'), { slug: $btn.attr('data-slug'), mode: 'single' });
+
+			$btn.prop('disabled', true).text(S.undoing);
+
+			request.done(function (response) {
+				if (!response || !response.success) {
+					$btn.prop('disabled', false).text(S.undo);
+					rowStatus($row, messageOf(response, S.error), 'error');
+					deferred.resolve(false, response);
+					return;
+				}
+
+				var data = response.data || {};
+
+				$btn.remove();
+				$row.addClass('is-undone');
+				$row.find('.tsa-js-history-status').text(S.undone);
+				rowStatus($row, messageOf(response, S.undone) + (data.warning ? ' ' + data.warning : ''), data.warning ? 'info' : 'success');
+				deferred.resolve(true, response);
+			}).fail(function () {
+				$btn.prop('disabled', false).text(S.undo);
+				rowStatus($row, S.requestFailed, 'error');
+				deferred.resolve(false, null);
+			});
+
+			return deferred.promise();
+		},
+
+		undo: function ($btn) {
+			var name = $btn.closest('tr').attr('data-name') || '';
+
+			confirmDialog({ message: sprintf(S.undoConfirm, name), confirmLabel: S.undo }).done(function () {
+				Fixes.undoRow($btn).done(function (ok, response) {
+					if (response) {
+						fixNotice(response, ok);
+					}
+				});
+			});
+		},
+
+		undoAll: function ($all) {
+			var $buttons = $('.tsa-js-active-table .tsa-js-undo');
+			var names = $buttons.map(function () {
+				return $(this).closest('tr').attr('data-name');
+			}).get();
+
+			if (!$buttons.length) {
+				return;
+			}
+
+			confirmDialog({ message: S.undoAllConfirm, items: names, confirmLabel: $all.text(), danger: true }).done(function () {
+				var done = 0;
+				var failed = 0;
+				var chain = $.Deferred().resolve().promise();
+
+				$all.prop('disabled', true);
+
+				$buttons.each(function () {
+					var $btn = $(this);
+
+					chain = chain.then(function () {
+						return Fixes.undoRow($btn).then(function (ok) {
+							if (ok) {
+								done++;
+							} else {
+								failed++;
+							}
+						});
+					});
+				});
+
+				chain.then(function () {
+					$all.prop('disabled', false);
+					notice(sprintf(S.undoAllDone, done, failed), failed ? 'warning' : 'success');
+				});
+			});
+		},
+
+		filter: function () {
+			var term = $.trim(String($('.tsa-js-fix-search').val() || '')).toLowerCase();
+			var category = String($('.tsa-js-fix-category').val() || '');
+			var shown = 0;
+			var total = 0;
+
+			$('#wtsa-fix-list .tsa-fix-card').each(function () {
+				var $card = $(this);
+				var match = (!term || String($card.attr('data-search')).indexOf(term) !== -1) &&
+					(!category || $card.attr('data-category') === category);
+
+				$card.prop('hidden', !match);
+				total++;
+
+				if (match) {
+					shown++;
+				}
+			});
+
+			$('#wtsa-fix-list .tsa-fix-category').each(function () {
+				$(this).prop('hidden', !$(this).find('.tsa-fix-card:not([hidden])').length);
+			});
+
+			$('.tsa-js-fix-none').prop('hidden', shown > 0);
+			$('.tsa-js-fix-count').text(term || category ? sprintf(S.showing, shown, total) : '');
+		}
+	};
+
+	TSA.feature(function () {
+		$(document).on('click', '.tsa-js-apply-fix', function (e) {
+			e.preventDefault();
+			Fixes.apply($(this));
+		});
+
+		$(document).on('click', '.tsa-js-undo', function (e) {
+			e.preventDefault();
+			Fixes.undo($(this));
+		});
+
+		$(document).on('click', '.tsa-js-undo-all', function (e) {
+			e.preventDefault();
+			Fixes.undoAll($(this));
+		});
+
+		$('.tsa-js-fix-search').on('input', Fixes.filter);
+		$('.tsa-js-fix-category').on('change', Fixes.filter);
+	});
+
+	// =====================================================================
+	// Reference search (Help) and copy to clipboard
+	// =====================================================================
+
+	TSA.feature(function () {
+		$('.tsa-js-ref-search').on('input', function () {
+			var $input = $(this);
+			var $root = $($input.attr('data-target'));
+			var term = $.trim(String($input.val() || '')).toLowerCase();
+			var shown = 0;
+
+			$root.find('.tsa-js-ref-item').each(function () {
+				var match = !term || String($(this).attr('data-search')).indexOf(term) !== -1;
+				$(this).prop('hidden', !match);
+
+				if (match) {
+					shown++;
+				}
+			});
+
+			$root.find('.tsa-js-ref-group').each(function () {
+				var $group = $(this);
+				var has = $group.find('.tsa-js-ref-item:not([hidden])').length > 0;
+				var $btn = $group.find('.tsa-disclosure').first();
+
+				$group.prop('hidden', !has);
+
+				if (term && has) {
+					$btn.attr('aria-expanded', 'true');
+					$('#' + $btn.attr('aria-controls')).prop('hidden', false);
+				}
+			});
+
+			$root.find('.tsa-js-ref-none').prop('hidden', shown > 0);
+			$input.siblings('.tsa-js-ref-count').text(term ? sprintf(S.showing, shown, $root.find('.tsa-js-ref-item').length) : '');
+		});
+
+		$(document).on('click', '.tsa-js-copy', function () {
+			var $btn = $(this);
+			var $source = $('#' + $btn.attr('data-target'));
+			var text = $source.val();
+
+			var copied = function () {
+				$btn.text(S.copied);
+				speak(S.copied);
+				window.setTimeout(function () {
+					$btn.text(S.copyToClipboard);
+				}, 2000);
+			};
+
+			var legacy = function () {
+				$source.trigger('select');
+
+				try {
+					document.execCommand('copy');
+					copied();
+				} catch (err) {
+					// Text stays selected for a manual copy.
+				}
+			};
+
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(text).then(copied, legacy);
+			} else {
+				legacy();
+			}
+		});
+	});
+
+	// =====================================================================
+	// Settings: save per tab, recommendations, debug log
+	// =====================================================================
+
+	TSA.feature(function () {
+		var $form = $('#wtsa-settings-form');
+
+		if (!$form.length) {
+			return;
+		}
+
+		$form.on('submit', function (e) {
+			e.preventDefault();
+
+			var $btn = $form.find('.tsa-js-save-settings');
+			var data = $form.serialize();
+
+			$btn.prop('disabled', true).text(S.saving);
+
+			post('wtsa_save_settings', data).done(function (response) {
+				notice(messageOf(response, response && response.success ? S.saved : S.error), response && response.success ? 'success' : 'error');
+			}).fail(function () {
+				notice(S.requestFailed, 'error');
+			}).always(function () {
+				$btn.prop('disabled', false).text(S.saveSettings);
+			});
+		});
+
+		$form.on('click', '.tsa-js-recommend', function () {
+			var $btn = $(this);
+			$('#' + $btn.attr('data-target')).val($btn.attr('data-value')).trigger('focus');
+			$btn.replaceWith('<span class="tsa-muted">' + esc(S.applied) + '</span>');
+		});
+
+		$form.on('click', '.tsa-js-clear-log', function () {
+			var $btn = $(this);
+
+			confirmDialog({ message: S.clearLogConfirm, confirmLabel: $btn.text(), danger: true }).done(function () {
+				$btn.prop('disabled', true);
+
+				post('wtsa_clear_log').done(function (response) {
+					if (response && response.success) {
+						$form.find('.tsa-log-viewer').text(S.logCleared);
+						notice(messageOf(response, S.logCleared), 'success');
+					} else {
+						notice(messageOf(response, S.error), 'error');
+					}
+				}).fail(function () {
+					notice(S.requestFailed, 'error');
+				}).always(function () {
+					$btn.prop('disabled', false);
+				});
+			});
+		});
+	});
+
+	// =====================================================================
+	// Settings - Advanced: send test e-mail
+	// =====================================================================
+
+	TSA.feature(function () {
+		var $form = $('#wtsa-mail-test-form');
+
+		if (!$form.length) {
+			return;
+		}
+
+		var $card = $('#wtsa-mail-test');
+		var $result = $card.find('.tsa-mail-test-result');
+
+		function row(label, value) {
+			return '<li><strong>' + esc(label) + ':</strong> ' + esc(value) + '</li>';
+		}
+
+		function show(type, message, items) {
+			$result.html('<div class="notice notice-' + esc(type) + ' inline"><p>' + esc(message) + '</p>' +
+				(items ? '<ul>' + items + '</ul>' : '') + '</div>').prop('hidden', false);
+			speak(message, type === 'error' ? 'assertive' : 'polite');
+		}
+
+		$form.on('submit', function (e) {
+			e.preventDefault();
+
+			var $btn = $form.find('.tsa-js-send-test-email');
+			var to = $.trim($form.find('#wtsa-mail-test-to').val());
+
+			if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+				show('error', S.mailTestInvalid);
+				$form.find('#wtsa-mail-test-to').trigger('focus');
+				return;
+			}
+
+			$btn.prop('disabled', true).text(S.mailTestSending);
+
+			post('wtsa_send_test_email', { to: to }).done(function (response) {
+				if (!response || !response.success || !response.data) {
+					show('error', messageOf(response, S.error));
+					return;
+				}
+
+				var d = response.data;
+				var from = d.from ? (d.from_name ? d.from_name + ' <' + d.from + '>' : d.from) : S.mailTestUnknown;
+				var mailer = d.mailer_label || S.mailTestUnknown;
+				var items = row(S.mailTestWpMail, d.wp_mail ? S.mailTestTrue : S.mailTestFalse) +
+					row(S.mailTestTo, d.to) +
+					row(S.mailTestFrom, from) +
+					row(S.mailTestMailer, d.smtp_host ? mailer + ' (' + d.smtp_host + (d.smtp_port ? ':' + d.smtp_port : '') + ')' : mailer);
+
+				$.each(d.errors || [], function (i, error) {
+					items += row(S.mailTestError, error);
+				});
+
+				if (d.sent) {
+					items += '<li>' + esc(S.mailTestCheckInbox) + '</li>';
+				}
+
+				show(d.sent ? 'success' : 'error', d.message || (d.sent ? S.mailTestCheckInbox : S.error), items);
+			}).fail(function () {
+				show('error', S.requestFailed);
+			}).always(function () {
+				$btn.prop('disabled', false).text(S.mailTestSend);
+			});
+		});
+	});
+
+	
+
+	$(function () {
 		TSA.init();
 	});
 
-	/* ========================================================================== */
-	/* VIEW-SPECIFIC HANDLERS (moved from inline scripts for WP.org compliance)  */
-	/* ========================================================================== */
-
-	/* ========== OPTIMIZE-UNIFIED PAGE ========== */
-	$(document).ready(function() {
-		// Skip if not on optimize page.
-		if (!$('.tsa-optimize-unified').length) {
-			return;
-		}
-
-		function showNotification(message, type) {
-			$('.tsa-notification').remove();
-			var $notif = $('<div class="tsa-notification tsa-' + type + '">' + message + '</div>');
-			$('body').append($notif);
-			setTimeout(function() {
-				$notif.fadeOut(function() { $(this).remove(); });
-			}, 3000);
-		}
-
-		// Activate optimization.
-		$('.tsa-activate').on('click', function() {
-			var $btn = $(this);
-			var $item = $btn.closest('.tsa-item');
-			var slug = $btn.data('slug');
-
-			$item.addClass('tsa-loading');
-
-			$.post(wtsaAdmin.ajaxUrl, {
-				action: 'wtsa_unified_activate',
-				slug: slug,
-				nonce: wtsaAdmin.nonce
-			})
-			.done(function(response) {
-				if (response.success) {
-					location.reload();
-				} else {
-					showNotification(response.data.message || wtsaAdmin.strings.error, 'error');
-					$item.removeClass('tsa-loading');
-				}
-			})
-			.fail(function() {
-				showNotification(wtsaAdmin.strings.requestFailed, 'error');
-				$item.removeClass('tsa-loading');
-			});
-		});
-
-		// Deactivate optimization.
-		$('.tsa-deactivate').on('click', function() {
-			var $btn = $(this);
-			var $item = $btn.closest('.tsa-item');
-			var slug = $btn.data('slug');
-
-			$item.addClass('tsa-loading');
-
-			$.post(wtsaAdmin.ajaxUrl, {
-				action: 'wtsa_unified_deactivate',
-				slug: slug,
-				nonce: wtsaAdmin.nonce
-			})
-			.done(function(response) {
-				if (response.success) {
-					location.reload();
-				} else {
-					showNotification(response.data.message || wtsaAdmin.strings.error, 'error');
-					$item.removeClass('tsa-loading');
-				}
-			})
-			.fail(function() {
-				showNotification(wtsaAdmin.strings.requestFailed, 'error');
-				$item.removeClass('tsa-loading');
-			});
-		});
-
-		// Apply preset.
-		$('.tsa-apply-preset').on('click', function() {
-			var $btn = $(this);
-			var preset = $btn.data('preset');
-
-			if (!confirm(wtsaAdmin.strings.applyPreset)) {
-				return;
-			}
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.applying);
-
-			$.post(wtsaAdmin.ajaxUrl, {
-				action: 'wtsa_unified_preset',
-				preset: preset,
-				nonce: wtsaAdmin.nonce
-			})
-			.done(function(response) {
-				if (response.success) {
-					showNotification(response.data.message, 'success');
-					setTimeout(function() { location.reload(); }, 1000);
-				} else {
-					showNotification(response.data.message || wtsaAdmin.strings.error, 'error');
-					$btn.prop('disabled', false).text($btn.data('original-text'));
-				}
-			})
-			.fail(function() {
-				showNotification(wtsaAdmin.strings.requestFailed, 'error');
-				$btn.prop('disabled', false);
-			});
-		});
-
-		// Reset all optimizations.
-		$('.tsa-reset-all').on('click', function() {
-			if (!confirm(wtsaAdmin.strings.resetAll)) {
-				return;
-			}
-
-			var $btn = $(this);
-			$btn.prop('disabled', true);
-
-			$.post(wtsaAdmin.ajaxUrl, {
-				action: 'wtsa_unified_reset',
-				nonce: wtsaAdmin.nonce
-			})
-			.done(function(response) {
-				if (response.success) {
-					showNotification(response.data.message, 'success');
-					setTimeout(function() { location.reload(); }, 1000);
-				} else {
-					showNotification(response.data.message || wtsaAdmin.strings.error, 'error');
-					$btn.prop('disabled', false);
-				}
-			})
-			.fail(function() {
-				showNotification(wtsaAdmin.strings.requestFailed, 'error');
-				$btn.prop('disabled', false);
-			});
-		});
-
-		// Store original button text.
-		$('.tsa-apply-preset').each(function() {
-			$(this).data('original-text', $(this).text());
-		});
-	});
-
-	/* ========== FIXES PAGE ========== */
-	$(document).ready(function() {
-		// Skip if not on fixes page.
-		if (!$('.tsa-fixes-page').length && !$('.tsa-deactivate-opt').length) {
-			return;
-		}
-
-		var isPremium = typeof wtsaAdmin !== 'undefined' && wtsaAdmin.isPremium;
-
-		// Deactivate single optimization.
-		$('.tsa-deactivate-opt').on('click', function() {
-			var $btn = $(this);
-			var slug = $btn.data('slug');
-			var description = $btn.data('description');
-
-			if (!confirm(wtsaAdmin.strings.deactivateOpt + '\n\n' + description)) {
-				return;
-			}
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.deactivating);
-
-			var ajaxAction = isPremium ? 'wtsa_unified_deactivate' : 'wtsa_cleanup_optimizations';
-			var ajaxData = {
-				action: ajaxAction,
-				slug: slug,
-				mode: 'single',
-				nonce: wtsaAdmin.nonce
-			};
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: ajaxData,
-				success: function(response) {
-					if (response.success) {
-						location.reload();
-					} else {
-						alert(wtsaAdmin.strings.error + ' ' + (response.data.message || response.data));
-						$btn.prop('disabled', false).text(wtsaAdmin.strings.deactivate);
-					}
-				},
-				error: function() {
-					alert(wtsaAdmin.strings.requestFailed);
-					$btn.prop('disabled', false).text(wtsaAdmin.strings.deactivate);
-				}
-			});
-		});
-
-		// Deactivate ALL optimizations.
-		$('.tsa-revert-all').on('click', function() {
-			var $btn = $(this);
-			var revertableSlugs = [];
-			var revertableDescriptions = [];
-
-			$('.tsa-deactivate-opt').each(function() {
-				revertableSlugs.push($(this).data('slug'));
-				revertableDescriptions.push($(this).data('description'));
-			});
-
-			if (revertableSlugs.length === 0) {
-				alert(wtsaAdmin.strings.noOptimizations);
-				return;
-			}
-
-			var confirmMsg = wtsaAdmin.strings.deactivateAllConfirm + '\n\n';
-			confirmMsg += revertableDescriptions.join('\n');
-			confirmMsg += '\n\n' + wtsaAdmin.strings.areYouSure;
-
-			if (!confirm(confirmMsg)) {
-				return;
-			}
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.deactivatingAll);
-			$('.tsa-deactivate-opt').prop('disabled', true);
-
-			var ajaxAction = isPremium ? 'wtsa_unified_reset' : 'wtsa_cleanup_optimizations';
-			var ajaxData = {
-				action: ajaxAction,
-				mode: 'all',
-				nonce: wtsaAdmin.nonce
-			};
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: ajaxData,
-				success: function(response) {
-					if (response.success) {
-						alert(response.data.message);
-						location.reload();
-					} else {
-						alert(wtsaAdmin.strings.error + ' ' + (response.data.message || response.data));
-						$btn.prop('disabled', false).text(wtsaAdmin.strings.deactivateAll);
-						$('.tsa-deactivate-opt').prop('disabled', false);
-					}
-				},
-				error: function() {
-					alert(wtsaAdmin.strings.requestFailed);
-					$btn.prop('disabled', false).text(wtsaAdmin.strings.deactivateAll);
-					$('.tsa-deactivate-opt').prop('disabled', false);
-				}
-			});
-		});
-
-		// Legacy: Revert fix from backup.
-		$('.tsa-revert-fix').on('click', function() {
-			var $btn = $(this);
-			var id = $btn.data('id');
-			var description = $btn.data('description');
-
-			if (!confirm(wtsaAdmin.strings.undoFix + '\n\n' + description)) {
-				return;
-			}
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.reverting);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_revert_fix',
-					backup_id: id,
-					nonce: wtsaAdmin.nonce
-				},
-				success: function(response) {
-					if (response.success) {
-						alert(response.data.message);
-						location.reload();
-					} else {
-						alert(wtsaAdmin.strings.error + ' ' + response.data);
-						$btn.prop('disabled', false).text(wtsaAdmin.strings.undo);
-					}
-				},
-				error: function() {
-					alert(wtsaAdmin.strings.requestFailed);
-					$btn.prop('disabled', false).text(wtsaAdmin.strings.undo);
-				}
-			});
-		});
-	});
-
-	/* ========== ISSUES PAGE ========== */
-	$(document).ready(function() {
-		// Toggle passed checks section.
-		$('.tsa-passed-toggle').on('click', function() {
-			var $section = $(this).closest('.tsa-section-passed');
-			$section.toggleClass('open');
-			$section.find('.tsa-passed-checks').slideToggle(200);
-		});
-
-		// Toggle fixes list visibility.
-		$('.tsa-toggle-fixes-list').on('click', function(e) {
-			e.preventDefault();
-			var $section = $(this).closest('.tsa-active-fixes-section');
-			$section.toggleClass('open');
-			$section.find('.tsa-active-fixes-list').slideToggle(200);
-		});
-
-		// Undo single fix.
-		$('.tsa-undo-fix').on('click', function(e) {
-			e.preventDefault();
-			var $btn = $(this);
-			var $row = $btn.closest('tr');
-			var backupId = $btn.data('backup-id');
-
-			if (!confirm(wtsaAdmin.strings.undoFix)) {
-				return;
-			}
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.undoing);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_revert_fix',
-					backup_id: backupId,
-					nonce: wtsaAdmin.nonce
-				},
-				success: function(response) {
-					if (response.success) {
-						$row.fadeOut(300, function() {
-							$(this).remove();
-							if ($('.tsa-active-fixes-list tbody tr').length === 0) {
-								$('.tsa-active-fixes-section').fadeOut(300);
-							}
-							var remaining = $('.tsa-active-fixes-list tbody tr').length;
-							if (remaining === 1) {
-								$('.tsa-undo-all-fixes').hide();
-							}
-						});
-						alert(response.data.message || wtsaAdmin.strings.fixReverted);
-					} else {
-						alert(response.data || wtsaAdmin.strings.failedRevert);
-						$btn.prop('disabled', false).html('<span class="dashicons dashicons-undo"></span> ' + wtsaAdmin.strings.undo);
-					}
-				},
-				error: function() {
-					alert(wtsaAdmin.strings.requestFailedRetry);
-					$btn.prop('disabled', false).html('<span class="dashicons dashicons-undo"></span> ' + wtsaAdmin.strings.undo);
-				}
-			});
-		});
-
-		// Undo ALL fixes.
-		$('.tsa-undo-all-fixes').on('click', function(e) {
-			e.preventDefault();
-			var $btn = $(this);
-			var backupIds = [];
-
-			$('.tsa-undo-fix').each(function() {
-				backupIds.push($(this).data('backup-id'));
-			});
-
-			if (backupIds.length === 0) {
-				return;
-			}
-
-			var confirmMsg = wtsaAdmin.strings.undoAllFixes + '\n\n';
-			$('.tsa-active-fixes-list tbody tr').each(function() {
-				confirmMsg += '• ' + $(this).find('strong').text() + '\n';
-			});
-			confirmMsg += '\n' + wtsaAdmin.strings.areYouSure;
-
-			if (!confirm(confirmMsg)) {
-				return;
-			}
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.undoingAll);
-			$('.tsa-undo-fix').prop('disabled', true);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_revert_all_fixes',
-					backup_ids: backupIds,
-					nonce: wtsaAdmin.nonce
-				},
-				success: function(response) {
-					if (response.success) {
-						$('.tsa-active-fixes-section').fadeOut(300);
-						alert(response.data.message || wtsaAdmin.strings.allFixesReverted);
-						location.reload();
-					} else {
-						alert(response.data || wtsaAdmin.strings.failedRevertFixes);
-						$btn.prop('disabled', false).html('<span class="dashicons dashicons-undo"></span> ' + wtsaAdmin.strings.undoAll);
-						$('.tsa-undo-fix').prop('disabled', false);
-					}
-				},
-				error: function() {
-					alert(wtsaAdmin.strings.requestFailedRetry);
-					$btn.prop('disabled', false).html('<span class="dashicons dashicons-undo"></span> ' + wtsaAdmin.strings.undoAll);
-					$('.tsa-undo-fix').prop('disabled', false);
-				}
-			});
-		});
-	});
-
-	/* ========== MODULES PAGE ========== */
-	$(document).ready(function() {
-		$('.tsa-toggle-module').on('click', function() {
-			var $btn = $(this);
-			var module = $btn.data('module');
-			var action = $btn.data('action');
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.processing);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: {
-					action: 'wtsa_toggle_module',
-					module: module,
-					enable: action === 'enable' ? 1 : 0,
-					nonce: wtsaAdmin.nonce
-				},
-				success: function(response) {
-					if (response.success) {
-						location.reload();
-					} else {
-						alert(response.data || wtsaAdmin.strings.errorOccurred);
-						$btn.prop('disabled', false).text(action === 'enable' ? wtsaAdmin.strings.enable : wtsaAdmin.strings.disable);
-					}
-				},
-				error: function() {
-					alert(wtsaAdmin.strings.requestFailed);
-					$btn.prop('disabled', false).text(action === 'enable' ? wtsaAdmin.strings.enable : wtsaAdmin.strings.disable);
-				}
-			});
-		});
-	});
-
-	/* ========== MODULE-REDIRECTS PAGE ========== */
-	$(document).ready(function() {
-		// Skip if not on redirects page.
-		if (!$('#wtsa-add-redirect').length) {
-			return;
-		}
-
-		// Add redirect button.
-		$('#wtsa-add-redirect').on('click', function() {
-			$('#wtsa-modal-title').text(wtsaAdmin.strings.addRedirect);
-			$('#wtsa-redirect-form')[0].reset();
-			$('#redirect-id').val('');
-			$('#redirect-active').prop('checked', true);
-			$('#wtsa-redirect-modal').show();
-		});
-
-		// Edit redirect.
-		$(document).on('click', '.tsa-edit-redirect', function(e) {
-			e.preventDefault();
-			var $row = $(this).closest('tr');
-
-			$('#wtsa-modal-title').text(wtsaAdmin.strings.editRedirect);
-			$('#redirect-id').val($row.data('id'));
-			$('#redirect-source').val($row.data('source'));
-			$('#redirect-target').val($row.data('target'));
-			$('#redirect-type').val($row.data('type'));
-			$('#redirect-match').val($row.data('match'));
-			$('#redirect-active').prop('checked', $row.data('active') == 1);
-			$('#redirect-notes').val($row.data('notes') || '');
-			$('#wtsa-redirect-modal').show();
-		});
-
-		// Save redirect.
-		$('#wtsa-modal-save').on('click', function() {
-			var $btn = $(this);
-			var data = {
-				action: 'wtsa_redirect_save',
-				nonce: wtsaAdmin.nonce,
-				id: $('#redirect-id').val(),
-				source_url: $('#redirect-source').val(),
-				target_url: $('#redirect-target').val(),
-				redirect_type: $('#redirect-type').val(),
-				match_type: $('#redirect-match').val(),
-				is_active: $('#redirect-active').is(':checked') ? 1 : 0,
-				notes: $('#redirect-notes').val()
-			};
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.saving);
-
-			$.post(wtsaAdmin.ajaxUrl, data, function(response) {
-				if (response.success) {
-					location.reload();
-				} else {
-					alert(response.data || wtsaAdmin.strings.errorSavingRedirect);
-					$btn.prop('disabled', false).text(wtsaAdmin.strings.saveRedirect);
-				}
-			});
-		});
-
-		// Delete redirect.
-		$(document).on('click', '.tsa-delete-redirect', function(e) {
-			e.preventDefault();
-			if (!confirm(wtsaAdmin.strings.deleteRedirect)) return;
-
-			var id = $(this).data('id');
-			$.post(wtsaAdmin.ajaxUrl, { action: 'wtsa_redirect_delete', id: id, nonce: wtsaAdmin.nonce }, function(response) {
-				if (response.success) {
-					location.reload();
-				} else {
-					alert(response.data || wtsaAdmin.strings.errorDeletingRedirect);
-				}
-			});
-		});
-
-		// Bulk actions.
-		$('#wtsa-bulk-apply').on('click', function() {
-			var action = $('#bulk-action-selector').val();
-			var ids = [];
-			$('input[name="redirect_ids[]"]:checked').each(function() {
-				ids.push($(this).val());
-			});
-
-			if (!action || ids.length === 0) {
-				alert(wtsaAdmin.strings.selectActionItems);
-				return;
-			}
-
-			if (action === 'delete' && !confirm(wtsaAdmin.strings.deleteSelected)) {
-				return;
-			}
-
-			$.post(wtsaAdmin.ajaxUrl, { action: 'wtsa_redirect_bulk', bulk_action: action, ids: ids, nonce: wtsaAdmin.nonce }, function(response) {
-				if (response.success) {
-					location.reload();
-				} else {
-					alert(response.data || wtsaAdmin.strings.error);
-				}
-			});
-		});
-
-		// Test redirect.
-		$('#wtsa-test-redirect').on('click', function() {
-			var url = $('#wtsa-test-url').val();
-			if (!url) return;
-
-			var $result = $('#wtsa-test-result');
-			$result.text(wtsaAdmin.strings.testing);
-
-			$.post(wtsaAdmin.ajaxUrl, { action: 'wtsa_redirect_test', url: url, nonce: wtsaAdmin.nonce }, function(response) {
-				if (response.success && response.data.matched) {
-					$result.html('<span style="color: green;">→ ' + response.data.type + ' to ' + response.data.redirect_to + '</span>');
-				} else {
-					$result.html('<span style="color: #666;">' + wtsaAdmin.strings.noRedirectFound + '</span>');
-				}
-			});
-		});
-
-		// Import modal.
-		$('#wtsa-import-redirects').on('click', function() {
-			$('#wtsa-import-modal').show();
-			$('#wtsa-import-result').html('');
-		});
-
-		$('#wtsa-import-submit').on('click', function() {
-			var $btn = $(this);
-			var formData = new FormData($('#wtsa-import-form')[0]);
-			formData.append('action', 'wtsa_redirect_import');
-			formData.append('nonce', wtsaAdmin.nonce);
-
-			$btn.prop('disabled', true).text(wtsaAdmin.strings.importing);
-
-			$.ajax({
-				url: wtsaAdmin.ajaxUrl,
-				type: 'POST',
-				data: formData,
-				processData: false,
-				contentType: false,
-				success: function(response) {
-					if (response.success) {
-						var html = '<p style="color: green;">' + wtsaAdmin.strings.imported + ' ' + response.data.imported + '</p>';
-						if (response.data.skipped > 0) {
-							html += '<p>' + wtsaAdmin.strings.skipped + ' ' + response.data.skipped + '</p>';
-						}
-						if (response.data.errors.length > 0) {
-							html += '<p style="color: red;">' + wtsaAdmin.strings.errors + ' ' + response.data.errors.join(', ') + '</p>';
-						}
-						$('#wtsa-import-result').html(html);
-						if (response.data.imported > 0) {
-							setTimeout(function() { location.reload(); }, 2000);
-						}
-					} else {
-						$('#wtsa-import-result').html('<p style="color: red;">' + (response.data || wtsaAdmin.strings.importFailed) + '</p>');
-					}
-					$btn.prop('disabled', false).text(wtsaAdmin.strings.import);
-				}
-			});
-		});
-
-		// Modal close.
-		$('.tsa-modal-close, #wtsa-modal-cancel, #wtsa-import-cancel').on('click', function() {
-			$(this).closest('.tsa-modal').hide();
-		});
-
-		// Select all checkbox.
-		$('#cb-select-all').on('change', function() {
-			$('input[name="redirect_ids[]"]').prop('checked', $(this).is(':checked'));
-		});
-	});
-
+	// Exposed for debugging and for later panels.
+	window.wtsaUI = {
+		notice: notice,
+		confirm: confirmDialog,
+		dialog: Dialog,
+		sprintf: sprintf
+	};
 })(jQuery);
